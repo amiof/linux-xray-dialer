@@ -1,0 +1,252 @@
+use crate::{Profile, tls};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::{
+    SinkExt, StreamExt,
+    stream::{SplitSink, SplitStream},
+};
+use serde::Deserialize;
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
+    task::JoinSet,
+    time::{sleep, timeout},
+};
+use tokio_tungstenite::tungstenite::{Error as WsError, error::ProtocolError};
+use tokio_tungstenite::{
+    WebSocketStream as Ws, client_async_with_config,
+    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
+};
+
+pub const MAX_SESSIONS: usize = 256;
+const WAIT: Duration = Duration::from_secs(30);
+fn limits() -> Option<WebSocketConfig> {
+    Some(
+        WebSocketConfig::default()
+            .read_buffer_size(8192)
+            .write_buffer_size(0)
+            .max_message_size(Some(1024 * 1024))
+            .max_frame_size(Some(1024 * 1024))
+            .max_write_buffer_size(2 * 1024 * 1024),
+    )
+}
+#[derive(Deserialize, Default)]
+struct Extra {
+    protocol: Option<String>,
+}
+#[derive(Deserialize)]
+struct Task {
+    method: String,
+    url: String,
+    #[serde(default)]
+    extra: Extra,
+    #[serde(rename = "streamResponse")]
+    stream: Option<bool>,
+}
+fn request(msg: Message, url: &str) -> Result<tokio_tungstenite::tungstenite::http::Request<()>> {
+    ensure!(msg.is_text() && msg.len() <= 16384);
+    let t: Task = serde_json::from_str(msg.to_text()?)?;
+    ensure!(t.method == "WS" && t.url == url && t.stream != Some(false));
+    let mut req = url.into_client_request()?;
+    if let Some(ed) = t.extra.protocol {
+        ensure!(!ed.is_empty() && URL_SAFE_NO_PAD.decode(&ed)?.len() <= 8192);
+        req.headers_mut()
+            .insert("Sec-WebSocket-Protocol", ed.parse()?);
+    }
+    Ok(req)
+}
+async fn control(port: u16) -> Result<Ws<TcpStream>> {
+    let addr = format!("127.0.0.1:{port}");
+    let mut tcp = TcpStream::connect(&addr).await?;
+    tcp.write_all(format!("GET / HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes())
+        .await?;
+    let mut buf = Vec::new();
+    tcp.take(65536).read_to_end(&mut buf).await?;
+    let html = std::str::from_utf8(&buf)?;
+    ensure!(html.starts_with("HTTP/1.0 200 ") || html.starts_with("HTTP/1.1 200 "));
+    let token = html
+        .split_once("/websocket?token=")
+        .and_then(|(_, s)| s.get(..36))
+        .context("missing token")?;
+    let token = uuid::Uuid::parse_str(token)?;
+    let tcp = TcpStream::connect(&addr).await?;
+    tcp.set_nodelay(true)?;
+    Ok(client_async_with_config(
+        format!("ws://{addr}/websocket?token={token}"),
+        tcp,
+        limits(),
+    )
+    .await?
+    .0)
+}
+async fn pump<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Unpin>(
+    mut src: SplitStream<&mut Ws<A>>,
+    mut dst: SplitSink<&mut Ws<B>, Message>,
+    upstream: bool,
+) -> Result<()> {
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
+    heartbeat.tick().await;
+    loop {
+        let msg = tokio::select! {
+            _=heartbeat.tick(), if upstream=>Message::Ping(Default::default()),
+            frame=timeout(Duration::from_secs(if upstream { 90 } else { 75 }),src.next())=>match frame?.transpose()?{
+                Some(m @ (Message::Text(_)|Message::Binary(_)))=>m,
+                // Tungstenite queues a pong and flushes it on the next read.
+                Some(Message::Ping(_)|Message::Pong(_))=>continue,
+                _=>return Ok(())
+            }
+        };
+        timeout(WAIT, dst.send(msg)).await??;
+    }
+}
+async fn relay<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Unpin>(
+    a: &mut Ws<A>,
+    b: &mut Ws<B>,
+) -> Result<()> {
+    let (a_tx, a_rx) = a.split();
+    let (b_tx, b_rx) = b.split();
+    tokio::select! {
+        result=pump(a_rx,b_tx,true)=>result.context("to_upstream"),
+        result=pump(b_rx,a_tx,false)=>result.context("to_xray"),
+    }
+}
+async fn session(
+    mut local: Ws<TcpStream>,
+    m: Message,
+    p: Arc<Profile>,
+    c: tls::Connector,
+) -> Result<()> {
+    let open = async {
+        let req = request(m, &p.url())?;
+        let tcp = TcpStream::connect((p.address.as_str(), p.port)).await?;
+        tcp.set_nodelay(true)?;
+        let stream = c.connect(&p.host, tcp).await?;
+        Ok::<_, anyhow::Error>(client_async_with_config(req, stream, limits()).await?.0)
+    };
+    let Ok(Ok(mut remote)) = timeout(WAIT, open).await else {
+        let _ = timeout(Duration::from_secs(1), local.send(Message::text("fail"))).await;
+        anyhow::bail!("setup failed")
+    };
+    timeout(WAIT, local.send(Message::text("ok"))).await??;
+    let result = relay(&mut local, &mut remote).await;
+    let _ = timeout(Duration::from_secs(1), async {
+        tokio::join!(local.close(None), remote.close(None))
+    })
+    .await;
+    result
+}
+pub async fn run(
+    port: u16,
+    p: Profile,
+    health: tokio::sync::watch::Sender<(&'static str, usize)>,
+) -> Result<()> {
+    let c = p.backend.build()?;
+    let p = Arc::new(p);
+    let mut tasks = JoinSet::new();
+
+    loop {
+        while tasks.try_join_next().is_some() {}
+        let Ok(Ok(mut ws)) = timeout(Duration::from_secs(4), control(port)).await else {
+            health.send_replace(("reconnecting", tasks.len()));
+            sleep(Duration::from_millis(300)).await;
+            continue;
+        };
+        let task = loop {
+            let state = if tasks.len() == MAX_SESSIONS {
+                "at capacity"
+            } else {
+                "ready"
+            };
+            health.send_replace((state, tasks.len()));
+            tokio::select! {
+                _ = tasks.join_next(), if !tasks.is_empty() => continue,
+                frame = ws.next() => break frame,
+            }
+        };
+        match task {
+            Some(Ok(m)) if m.is_text() => {
+                // Xray blocks waiting for the task acknowledgement while the pool is full.
+                if tasks.len() == MAX_SESSIONS
+                    && timeout(Duration::from_secs(3), tasks.join_next())
+                        .await
+                        .is_err()
+                {
+                    let _ = timeout(Duration::from_secs(1), ws.send(Message::text("fail"))).await;
+                    continue;
+                }
+                let (p, c) = (p.clone(), c.clone());
+                tasks.spawn(async move {
+                    if let Err(err) = session(ws, m, p, c).await {
+                        log_end(err);
+                    }
+                });
+            }
+            _ => sleep(Duration::from_millis(300)).await,
+        }
+    }
+}
+fn log_end(err: anyhow::Error) {
+    let kind = match err.downcast_ref::<WsError>() {
+        Some(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => "unclean_close",
+        Some(WsError::Protocol(_)) => "ws_protocol",
+        Some(WsError::Io(_)) => "io",
+        Some(_) => "ws",
+        None => "setup_or_timeout",
+    };
+    let direction = match err.to_string().as_str() {
+        "to_upstream" => "to_upstream",
+        "to_xray" => "to_xray",
+        _ => "setup",
+    };
+    eprintln!(r#"{{"event":"session_ended","kind":"{kind}","direction":"{direction}"}}"#)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn task() {
+        let url = "wss://example.org/ws";
+        let msg = |u: &str, ed: &str| {
+            Message::text(serde_json::json!({"method":"WS","url":u,"extra":{"protocol":ed},"streamResponse":true}).to_string())
+        };
+        assert_eq!(
+            request(msg(url, "AQI"), url).unwrap().headers()["sec-websocket-protocol"],
+            "AQI"
+        );
+        assert!(request(msg("wss://other/ws", "AQI"), url).is_err());
+        assert!(request(msg(url, "!!"), url).is_err());
+        assert!(request(Message::text("{"), url).is_err());
+    }
+
+    #[tokio::test]
+    async fn duplex_and_ping() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (a, b) = tokio::io::duplex(2048);
+        let (c, d) = tokio::io::duplex(2048);
+        let mut local = Ws::from_raw_socket(a, Role::Server, None).await;
+        let mut upstream = Ws::from_raw_socket(d, Role::Server, None).await;
+        let mut x = Ws::from_raw_socket(b, Role::Client, None).await;
+        let mut y = Ws::from_raw_socket(c, Role::Client, None).await;
+        let task = tokio::spawn(async move { relay(&mut x, &mut y).await });
+        timeout(Duration::from_secs(2), async {
+            upstream.send(Message::Ping(vec![7].into())).await.unwrap();
+            assert_eq!(
+                upstream.next().await.unwrap().unwrap(),
+                Message::Pong(vec![7].into())
+            );
+            local.send(Message::binary(vec![1, 2])).await.unwrap();
+            upstream.send(Message::text("hello")).await.unwrap();
+            assert_eq!(local.next().await.unwrap().unwrap(), Message::text("hello"));
+            assert_eq!(
+                upstream.next().await.unwrap().unwrap(),
+                Message::binary(vec![1, 2])
+            );
+            local.close(None).await.unwrap();
+            task.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
