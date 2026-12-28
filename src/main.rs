@@ -29,12 +29,15 @@ fn directory() -> Result<PathBuf> {
     );
     Ok(dir)
 }
-fn load(path: &std::path::Path) -> Result<Profile> {
+fn load(path: &std::path::Path, custom: bool) -> Result<Profile> {
     let meta = path.symlink_metadata().context("run configure first")?;
     ensure!(
         meta.is_file() && meta.mode() & 0o077 == 0 && meta.len() < 65536,
         "expected private profile (0600)"
     );
+    if custom {
+        return config::from_file(&fs::read(path)?);
+    }
     let p: Profile = serde_json::from_slice(&fs::read(path)?)
         .map_err(|_| anyhow::anyhow!("invalid profile JSON"))?;
     p.validate()?;
@@ -45,7 +48,27 @@ async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let cmd = args.next().unwrap_or_default();
     let dir = directory()?;
-    let path = dir.join("profile.json");
+    let mut args = args.peekable();
+    let custom = if args.peek().is_some_and(|a| a == "--config") {
+        args.next();
+        ensure!(
+            matches!(
+                cmd.as_str(),
+                "start" | "restart" | "validate" | "serve" | "dial"
+            ),
+            "unsupported command for --config"
+        );
+        Some(PathBuf::from(
+            args.next().context("expected --config FILE")?,
+        ))
+    } else {
+        None
+    };
+    let path = custom.clone().unwrap_or_else(|| dir.join("profile.json"));
+    let profile = || load(&path, custom.is_some());
+    if custom.is_some() && matches!(cmd.as_str(), "start" | "restart") {
+        manager::serve(&dir, profile()?, true).await?;
+    }
     match cmd.as_str() {
         "init" => println!("{}", dir.display()),
         "configure" => {
@@ -56,13 +79,13 @@ async fn main() -> Result<()> {
             };
             config::configure(&path, link)?;
         }
-        "validate" | "serve" => manager::serve(&dir, load(&path)?, cmd == "validate").await?,
-        "start" => manager::start(&dir).await?,
+        "validate" | "serve" => manager::serve(&dir, profile()?, cmd == "validate").await?,
+        "start" => manager::start(&dir, custom.as_deref()).await?,
         "stop" | "restart" | "status" => {
             let status = manager::query(&dir, cmd != "status").await?;
             print!("{}", status.as_deref().unwrap_or("Stopped\n"));
             if cmd == "restart" {
-                manager::start(&dir).await?;
+                manager::start(&dir, custom.as_deref()).await?;
             }
         }
         "logs" => print!("{}", fs::read_to_string(dir.join("events.log"))?),
@@ -70,7 +93,7 @@ async fn main() -> Result<()> {
             let port = args.next().context("expected control port")?.parse()?;
             dialer::run(
                 port,
-                load(&path)?,
+                profile()?,
                 tokio::sync::watch::channel(("starting", 0)).0,
             )
             .await?;
@@ -92,7 +115,7 @@ async fn main() -> Result<()> {
             }
         }
         _ => println!(
-            "native-dialer init | configure [--browser-link FILE] | validate | start | stop | restart | status | logs | dial PORT | benchmark"
+            "native-dialer init | configure [--browser-link FILE] | validate [--config FILE] | start [--config FILE] | stop | restart [--config FILE] | status | logs | dial PORT | benchmark"
         ),
     }
     Ok(())

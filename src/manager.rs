@@ -189,15 +189,19 @@ pub async fn query(dir: &Path, stop: bool) -> Result<Option<String>> {
     ensure!(!buf.is_empty(), "lost supervisor");
     Ok(Some(buf))
 }
-pub async fn start(dir: &Path) -> Result<()> {
+pub async fn start(dir: &Path, config: Option<&Path>) -> Result<()> {
     ensure!(query(dir, false).await?.is_none(), "already running");
     let log = fs::OpenOptions::new()
         .mode(0o600)
         .create(true)
         .append(true)
         .open(dir.join("events.log"))?;
-    let mut child = Command::new(std::env::current_exe()?)
-        .arg("serve")
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("serve");
+    if let Some(path) = config {
+        command.arg("--config").arg(path);
+    }
+    let mut child = command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

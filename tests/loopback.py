@@ -28,10 +28,8 @@ def probe(_, hold=None):
     start = time.monotonic()
     with socket.create_connection((local, socks), timeout=10) as s:
         s.settimeout(10)
-        s.sendall(b"\x05\x01\x02")
-        assert receive(s, 2) == b"\x05\x02"
-        s.sendall(b"\x01\x05local\x20" + password.encode())
-        assert receive(s, 2) == b"\x01\x00"
+        s.sendall(b"\x05\x01\x00")
+        assert receive(s, 2) == b"\x05\x00"
         s.sendall(
             b"\x05\x01\x00\x01"
             + socket.inet_aton(local)
@@ -98,7 +96,6 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
         stderr=sp.DEVNULL,
     )
     uid = str(uuid.uuid4())
-    password = uuid.uuid4().hex
     ws = dict(
         network="ws", security="tls", wsSettings=dict(host="localhost", path="/test")
     )
@@ -159,7 +156,6 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
             early=int(os.getenv("EARLY", "2048")),
             xray=xray,
             socks=socks,
-            password=password,
         ),
     )
     os.chmod("native-dialer/profile.json", 0o600)

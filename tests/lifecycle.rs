@@ -44,6 +44,7 @@ fn private_profile_and_supervision() {
     let profile: serde_json::Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(profile["address"], "192.0.2.1");
     assert_eq!(profile["host"], "example.org");
+    assert!(profile.get("password").is_none());
     assert_eq!(profile["early"], 512);
     assert_eq!(profile["path"], "/a");
     if std::env::var_os("XRAY").is_some() || std::path::Path::new("Xray-linux-64/xray").exists() {
@@ -77,7 +78,7 @@ fn private_profile_and_supervision() {
         );
         assert_eq!(run(&["status"], true), "Stopped\n");
         let logs = run(&["logs"], true);
-        assert!(!logs.contains(&id) && !logs.contains(profile["password"].as_str().unwrap()));
+        assert!(!logs.contains(&id));
     }
     fs::remove_dir_all(dir).unwrap();
 }

@@ -14,7 +14,6 @@ pub struct Profile {
     pub early: u16,
     pub xray: PathBuf,
     pub socks: u16,
-    pub password: String,
 }
 impl Profile {
     pub fn url(&self) -> String {
@@ -48,9 +47,7 @@ impl Profile {
             self.port > 0
                 && self.socks > 0
                 && self.early <= 8192
-                && uuid::Uuid::parse_str(&self.id).is_ok()
-                && self.password.len() >= 16
-                && self.password.len() < 256,
+                && uuid::Uuid::parse_str(&self.id).is_ok(),
             "invalid profile"
         );
         Ok(())
@@ -127,38 +124,10 @@ pub fn configure(path: &Path, link: Option<String>) -> Result<()> {
         early: 0,
         xray,
         socks: env::var("DIALER_SOCKS").unwrap_or("10808".into()).parse()?,
-        password: uuid::Uuid::new_v4().simple().to_string(),
     };
     if let Some(file) = link {
         let input = fs::read_to_string(file)?;
-        let u = url::Url::parse(input.trim()).context("invalid link")?;
-        let q: std::collections::HashMap<_, _> = u.query_pairs().collect();
-        ensure!(
-            u.scheme() == "vless"
-                && u.password().is_none()
-                && q.get("type").is_some_and(|x| x == "ws")
-                && q.get("security").is_some_and(|x| x == "tls"),
-            "expected VLESS WS TLS"
-        );
-        ensure!(
-            q.get("flow").is_none_or(|v| v.is_empty()),
-            "unsupported flow"
-        );
-        p.id = u.username().into();
-        p.port = u.port().unwrap_or(443);
-        p.host = q
-            .get("host")
-            .or(q.get("sni"))
-            .map(|x| x.to_string())
-            .unwrap_or_else(|| u.host_str().unwrap_or_default().into());
-        p.address = u.host_str().context("missing server address")?.to_owned();
-        p.path = q.get("path").map_or("/".into(), |x| x.to_string());
-        if let Some(e) = q.get("encryption") {
-            p.encryption = e.to_string();
-        }
-        eprintln!(
-            "Browser mode connects to the link address and verifies the WS hostname using system trust. Separate SNI, pin, ECH, fingerprint and masks are not applied."
-        );
+        apply_link(&mut p, &input)?;
     } else {
         p.host = ask("CDN hostname")?;
         p.address = p.host.clone();
@@ -172,13 +141,12 @@ pub fn configure(path: &Path, link: Option<String>) -> Result<()> {
             p.path = "/".into();
         }
     }
-    if let Some((path, n)) = p.path.split_once("?ed=") {
-        p.early = n.parse()?;
-        p.path = path.into();
-    }
-    p.validate()?;
+    finish(&mut p)?;
     serde_json::to_writer(private(path)?, &p)?;
-    println!("Profile created. SOCKS user local. Password stored in profile.json.");
+    println!(
+        "Profile created. SOCKS5 listening address: 127.0.0.1:{} (no authentication).",
+        p.socks
+    );
     Ok(())
 }
 impl Profile {
@@ -193,16 +161,15 @@ impl Profile {
             "inbounds": [{
                 "listen": "127.0.0.1", "port": self.socks, "protocol": "socks",
                 "settings": {
-                    "auth": "password", "udp": false,
-                    "accounts": [{"user": "local", "pass": self.password}]
+                    "auth": "noauth", "udp": false
                 }
             }],
             "outbounds": [{
                 "protocol": "vless",
-                "settings": {"vnext": [{
+                "settings": {
                     "address": self.address, "port": self.port,
-                    "users": [{"id": self.id, "encryption": self.encryption}]
-                }]},
+                    "id": self.id, "encryption": self.encryption
+                },
                 "streamSettings": {
                     "network": "ws", "security": "tls",
                     "tlsSettings": {"serverName": self.host, "alpn": ["http/1.1"]},
@@ -211,4 +178,76 @@ impl Profile {
             }]
         })
     }
+}
+
+fn apply_link(p: &mut Profile, input: &str) -> Result<()> {
+    let u = url::Url::parse(input.trim()).context("invalid link")?;
+    let q: std::collections::HashMap<_, _> = u.query_pairs().collect();
+    ensure!(
+        u.scheme() == "vless"
+            && u.password().is_none()
+            && q.get("type").is_some_and(|x| x == "ws")
+            && q.get("security").is_some_and(|x| x == "tls"),
+        "expected VLESS WS TLS"
+    );
+    ensure!(
+        q.get("flow").is_none_or(|v| v.is_empty()),
+        "unsupported flow"
+    );
+    p.id = u.username().into();
+    p.port = u.port().unwrap_or(443);
+    p.host = q
+        .get("host")
+        .or(q.get("sni"))
+        .map(|x| x.to_string())
+        .unwrap_or_else(|| u.host_str().unwrap_or_default().into());
+    p.address = u.host_str().context("missing server address")?.to_owned();
+    p.path = q.get("path").map_or("/".into(), |x| x.to_string());
+    if let Some(e) = q.get("encryption") {
+        p.encryption = e.to_string();
+    }
+    eprintln!(
+        "Browser mode connects to the link address and verifies the WS hostname using system trust. Separate SNI, pin, ECH, fingerprint and masks are not applied."
+    );
+    Ok(())
+}
+
+fn finish(p: &mut Profile) -> Result<()> {
+    if let Some((path, n)) = p.path.split_once("?ed=") {
+        p.early = n.parse()?;
+        p.path = path.into();
+    }
+    p.validate()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    xray: PathBuf,
+    vless: String,
+    socks: u16,
+    #[serde(default, rename = "password")]
+    _legacy_password: Option<serde::de::IgnoredAny>,
+    backend: tls::Backend,
+}
+
+pub fn from_file(data: &[u8]) -> Result<Profile> {
+    let cfg: FileConfig = serde_json::from_slice(data)
+        .map_err(|_| anyhow::anyhow!("invalid config JSON, check config.example.json"))?;
+    ensure!(cfg.xray.is_absolute(), "expected absolute Xray path");
+    let mut p = Profile {
+        xray: cfg.xray,
+        backend: cfg.backend,
+        socks: cfg.socks,
+        address: String::new(),
+        host: String::new(),
+        port: 443,
+        path: String::new(),
+        id: String::new(),
+        encryption: "none".into(),
+        early: 0,
+    };
+    apply_link(&mut p, &cfg.vless)?;
+    finish(&mut p)?;
+    Ok(p)
 }

@@ -3,3 +3,5 @@
 /Xray-linux-64/
 /Xray-linux-64.zip
 __pycache__/
+
+/config.json
