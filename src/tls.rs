@@ -1,11 +1,15 @@
 use anyhow::{Result, ensure};
+#[cfg(unix)]
 use openssl::ssl::{SslConnector, SslMethod, SslVersion};
 use serde::{Deserialize, Serialize};
-use std::{pin::Pin, sync::Arc};
+#[cfg(unix)]
+use std::pin::Pin;
+use std::sync::Arc;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
 };
+#[cfg(unix)]
 use tokio_openssl::SslStream;
 use tokio_rustls::{
     TlsConnector,
@@ -20,6 +24,7 @@ pub enum Backend {
 }
 #[derive(Clone)]
 pub enum Connector {
+    #[cfg(unix)]
     Open(SslConnector),
     Rust(TlsConnector),
 }
@@ -28,12 +33,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 impl Backend {
     pub fn build(self) -> Result<Connector> {
         Ok(match self {
+            #[cfg(unix)]
             Self::Openssl => {
                 let mut b = SslConnector::builder(SslMethod::tls_client())?;
                 b.set_min_proto_version(Some(SslVersion::TLS1_2))?;
                 b.set_alpn_protos(b"\x08http/1.1")?;
                 Connector::Open(b.build())
             }
+            #[cfg(windows)]
+            Self::Openssl => anyhow::bail!("use rustls on Windows"),
             Self::Rustls => {
                 let mut roots = RootCertStore::empty();
                 roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
@@ -54,6 +62,7 @@ impl Backend {
 impl Connector {
     pub async fn connect(&self, name: &str, tcp: TcpStream) -> Result<Box<dyn Stream>> {
         match self {
+            #[cfg(unix)]
             Self::Open(c) => {
                 let mut s = SslStream::new(c.configure()?.into_ssl(name)?, tcp)?;
                 Pin::new(&mut s).connect().await?;

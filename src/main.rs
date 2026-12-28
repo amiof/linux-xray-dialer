@@ -4,11 +4,18 @@ mod manager;
 mod tls;
 use anyhow::{Context, Result, ensure};
 use config::Profile;
-use std::{
-    env, fs,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::PathBuf,
-};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::{env, fs, path::PathBuf};
+#[cfg(windows)]
+fn directory() -> Result<PathBuf> {
+    let dir = PathBuf::from(env::var_os("LOCALAPPDATA").context("missing LOCALAPPDATA")?)
+        .join("native-dialer");
+    ensure!(dir.is_absolute(), "expected absolute LOCALAPPDATA");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+#[cfg(unix)]
 fn directory() -> Result<PathBuf> {
     let root = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -32,9 +39,11 @@ fn directory() -> Result<PathBuf> {
 fn load(path: &std::path::Path, custom: bool) -> Result<Profile> {
     let meta = path.symlink_metadata().context("run configure first")?;
     ensure!(
-        meta.is_file() && meta.mode() & 0o077 == 0 && meta.len() < 65536,
-        "expected private profile (0600)"
+        meta.is_file() && meta.len() < 65536,
+        "expected regular config under 64 KiB"
     );
+    #[cfg(unix)]
+    ensure!(meta.mode() & 0o077 == 0, "expected private profile (0600)");
     if custom {
         return config::from_file(&fs::read(path)?);
     }
@@ -70,6 +79,13 @@ async fn main() -> Result<()> {
         manager::serve(&dir, profile()?, true).await?;
     }
     match cmd.as_str() {
+        "metrics" => println!(
+            "{}",
+            manager::request(&dir, b'm')
+                .await?
+                .as_deref()
+                .unwrap_or("null")
+        ),
         "init" => println!("{}", dir.display()),
         "configure" => {
             let link = match args.next().as_deref() {
@@ -98,6 +114,9 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        #[cfg(windows)]
+        "benchmark" => anyhow::bail!("benchmark requires Linux"),
+        #[cfg(unix)]
         "benchmark" => {
             for backend in ["openssl", "rustls"] {
                 ensure!(

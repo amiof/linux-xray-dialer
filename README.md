@@ -1,10 +1,74 @@
-# Native Dialer for Linux
+# Native Dialer for Linux and Windows
 
-Rust CLI for VLESS over WebSocket and TLS through a CDN on Linux. No browser is required. The generated Xray configuration uses the newer flat VLESS outbound format. Configuration validation and local startup were checked with Xray 26.12.22. WebSocket is deprecated by Xray, so test your Xray version before upgrading.
+Rust CLI for VLESS over WebSocket and TLS through a CDN on Linux and Windows. No browser is required. The generated Xray configuration uses the newer flat VLESS outbound format. Configuration validation and local startup were checked with Xray 26.12.22. WebSocket is deprecated by Xray, so test your Xray version before upgrading.
 
-## Build and run
+## Quick start with the desktop app
 
-Use current stable Rust with Cargo, pkg-config, OpenSSL development headers, system CA certificates and a trusted Xray executable. The benchmark additionally needs Python 3 and the openssl command. No Xray downloader is included.
+1. Extract the x64 archive for your OS. Keep the CLI and the UI together, including WebView2Loader.dll on Windows. Launch `native-dialer-ui` or `native-dialer-ui.exe`.
+2. Open **Settings**, choose **Download latest** next to Xray or browse to a trusted executable. Paste a VLESS WebSocket + TLS link and set the local SOCKS5 port. Windows uses Rustls.
+3. Choose **Proxy** or **TUN**. For TUN select the engine first. On Linux click **Install and enable TUN** for the selected engine, then approve the desktop prompt. On Windows approve UAC when starting TUN.
+4. Save, then select **Start**. For Proxy, configure your client to use SOCKS5 with remote DNS at `127.0.0.1:10808` without credentials, or use your chosen port. For TUN, no per-app proxy setup is required.
+5. Check the active engine, sessions and traffic in the dashboard. **Ready** confirms local startup. Use **Stop** to disconnect before exiting if you do not want the background service to continue.
+
+| Mode | Required executables | Linux executable that needs CAP_NET_ADMIN |
+| --- | --- | --- |
+| Proxy | Xray | None |
+| TUN with Xray | Xray | Xray |
+| TUN with sing-box | Xray and sing-box | sing-box |
+
+## Desktop dashboard (Tauri 2)
+
+Build both binaries into the same directory from the project root. On Linux install GTK 3 and WebKitGTK 4.1 development packages alongside the CLI build dependencies. On Windows use the Rust MSVC toolchain with the Windows SDK and WebView2 Runtime.
+
+```sh
+cargo build --release --locked
+cargo build --manifest-path desktop/Cargo.toml --target-dir target --release --locked
+```
+
+Run `./target/release/native-dialer-ui` on Linux or `.\target\release\native-dialer-ui.exe` in PowerShell. Keep the matching CLI next to the UI. Xray is still a separate executable. Use only trusted configuration files because validation runs the Xray path they specify.
+
+Use the English / فارسی button in the header or settings dialog to switch languages. The dashboard remembers the selection on this device.
+
+The dashboard reopens the last selected file when available. Otherwise it opens config.json in the working directory if present, otherwise config.json in the per-user Native Dialer directory. You can open a different JSON file, choose Xray, edit the VLESS link, port and TLS backend, validate, start, stop and restart. Saving validates before replacing the selected file. Restart to apply changes to an active connection. Closing the window leaves the supervisor running.
+
+The connection panel shows the running server separately from the selected file. The graph samples forwarded WebSocket payload bytes each second, excluding TLS overhead, control frames and handshake data. Totals reset on restart. The log shows up to 120 recent lines from the last 32 KiB. Use `native-dialer metrics` for JSON counters. A supervisor started with an older CLI needs one restart for metrics.
+
+### Download cores from Settings
+
+Use **Download latest** beside Xray or, in TUN mode, sing-box. **Browse** and manual paths remain available. On x64 the dashboard checks the latest stable GitHub release from [XTLS/Xray-core](https://github.com/XTLS/Xray-core/releases/latest) or [SagerNet/sing-box](https://github.com/SagerNet/sing-box/releases/latest), verifies the archive against the published SHA-256 digest and extracts the executable (plus wintun.dll for Windows Xray) into the user configuration directory under `cores/<name>/<version>`. A successful download immediately updates just that core path in the selected file. If no file exists, it creates a draft. Save other edits before restarting the running connection. Manual paths take precedence when saved. The download does not grant system privileges. For Linux TUN, select the protected installation described below.
+
+Downloads use system curl and tar, plus unzip on Linux. On Windows these tools must be available in System32.
+
+## Proxy and TUN
+
+**Proxy** is the default for existing files. Only applications configured to use the local SOCKS5 port are proxied. **TUN** offers two engines. Choose **Xray** for an integrated TUN inbound in the same Xray process as the SOCKS listener, or **sing-box** to forward system traffic to Xray through local SOCKS5. Both use Native Dialer for the outbound WebSocket connection. Save and restart when changing engines. If the mode changes while running, Save and restart disconnects existing sessions. Otherwise use Start. Stop tears down the tunnel. Closing the dashboard alone leaves it running.
+
+For CLI use set `"mode": "tun"` and `"tun_engine": "xray"` for [Xray TUN](https://xtls.github.io/en/config/inbounds/tun.html) with automatic routes (tested with Xray 26.12.22 on Linux). This needs no sing-box. For the original TUN setup use `"tun_engine": "sing-box"` and `"sing_box": "/absolute/path/to/sing-box"` with a gVisor-enabled build. Omitting tun_engine keeps sing-box as the default. Use `"mode": "proxy"` to disable TUN.
+
+- Linux requires /dev/net/tun and CAP_NET_ADMIN. In Settings choose TUN and **Install and enable TUN**, approve the Linux authentication prompt and save. This reuses a prepared installation or downloads and verifies the official release, then uses pkexec to install a root-owned copy under /usr/local/libexec/native-dialer with an ACL for the invoking user. Only that copy receives CAP_NET_ADMIN. The dashboard needs a polkit agent, pkexec, setfacl and libcap tools. Manual paths are still supported. The selected TUN engine needs the capability. Use a protected installation even for Xray.
+- On Windows, starting or restarting TUN from the dashboard requests UAC consent and reopens the dashboard as administrator with the selected file. Use trusted configurations and executables. For the CLI use an elevated terminal. If supplying your own Xray, keep a matching wintun.dll beside xray.exe.
+
+The server address is resolved before routing starts. Its selected IP is excluded to avoid a routing loop, including other connections to that IP. Loopback and OS routing exceptions still apply. sing-box sends intercepted port 53 traffic to Cloudflare over TCP. Native Xray sets Cloudflare DNS on the Windows adapter and leaves Linux resolver settings unchanged. DNS outside the tunnel is possible. UDP requires server support. This is not a kill switch. Traffic can go directly when the tunnel stops.
+
+## Windows x64
+
+Use native-dialer.exe with a separate trusted Windows x64 xray.exe. The Windows build uses Rustls and the Windows certificate store. It needs no separate OpenSSL installation. The local lifecycle was tested under Wine with Xray 26.12.22.
+
+Copy config.example.json to config.json on first use. Set `"xray": "C:/Tools/Xray/xray.exe"`, replace the sample VLESS link and keep `"backend": "rustls"`. Save as UTF-8 without BOM in a private folder. Run these commands in PowerShell from the executable directory.
+
+```powershell
+.\native-dialer.exe validate --config config.json
+.\native-dialer.exe start --config config.json
+.\native-dialer.exe status
+```
+
+Connect to SOCKS5 at `127.0.0.1:10808` without credentials. After edits run `.\native-dialer.exe restart --config config.json`. Use `.\native-dialer.exe stop` to stop. Logs and supervisor state live under `%LOCALAPPDATA%\native-dialer`. The benchmark and Unix permissions below apply to Linux only.
+
+To build on Windows, install stable Rust and the MSVC C++ build tools with a Windows SDK, then run `cargo build --release --locked`. The output is `target/release/native-dialer.exe`.
+
+## Linux build and run
+
+Use current stable Rust with Cargo, pkg-config, OpenSSL development headers, system CA certificates and a trusted Xray executable. The benchmark additionally needs Python 3 and the openssl command. The CLI expects an existing Xray executable.
 
 ```sh
 cargo build --release --locked
@@ -48,7 +112,7 @@ native-dialer start
 
 Configure refuses to replace an existing profile. Use a separate absolute XDG_CONFIG_HOME for another profile and keep it set for all commands. The private directory is under XDG_CONFIG_HOME or ~/.config, named native-dialer. The profile.json file is plaintext mode 0600. Keep it private. After stopping, a user can back it up and move it before configuring again.
 
-Configure the client application for SOCKS5 with remote DNS, 127.0.0.1 port 10808, with authentication disabled. UDP is disabled. Start checks local readiness. It never requests an external URL. Status reports the supervisor's control state. For foreground operation use native-dialer serve. For an independently managed Xray with XRAY_BROWSER_DIALER=127.0.0.1:8080 use native-dialer dial 8080 with a matching saved profile.
+Configure the client application for SOCKS5 with remote DNS, 127.0.0.1 port 10808, with authentication disabled. UDP is disabled in Proxy mode and enabled in TUN mode. Start checks local readiness. It never requests an external URL. Status reports the supervisor's control state. For foreground operation use native-dialer serve. For an independently managed Xray with XRAY_BROWSER_DIALER=127.0.0.1:8080 use native-dialer dial 8080 with a matching saved profile.
 
 ## Checks
 
@@ -59,6 +123,21 @@ native-dialer benchmark
 ```
 
 The benchmark uses XRAY or the bundled-directory path and ephemeral loopback ports. No real profile is read. See [measurements](BENCHMARK.md), [source research](RESEARCH.md), [architecture](ARCHITECTURE.md) and [stages](IMPLEMENTATION_PLAN.md).
+
+## Linux TUN authentication
+
+**No authentication agent found** means pkexec could not display a desktop authorization prompt. It can happen with either TUN engine, particularly in a minimal Wayland session such as Niri. A running polkitd service alone is insufficient.
+
+The dashboard tries to start the installed KDE Polkit user service and retries once when the agent is missing. Cancelling a prompt does not trigger a retry. If the error persists, start a graphical Polkit agent in the same login session as the dashboard. For example, on Manjaro or Arch with `polkit-kde-agent` installed, run the following as your desktop user.
+
+```sh
+systemctl --user start plasma-polkit-agent.service
+systemctl --user status plasma-polkit-agent.service
+```
+
+A manually selected Xray path works in Proxy mode without extra privileges. For native TUN, **Install and enable TUN** reuses a protected, already authorized executable or compares the selected binary with the latest verified release before installing a protected copy. It leaves the original file untouched and saves the protected path on success. For a different version or custom build, select a copy already prepared by an administrator.
+
+Retry **Install and enable TUN**. For Xray, the installer normally writes `/usr/local/libexec/native-dialer/xray-<uid>`. For sing-box it writes `sing-box-<uid>` in the same directory. Check the actual path shown in Settings with `getcap`. The expected capability is `cap_net_admin=ep`. A prepared sing-box copy cannot grant Xray permission. Re-run setup after downloading a replacement engine if the new copy lacks privileges.
 
 ## Troubleshooting and boundaries
 

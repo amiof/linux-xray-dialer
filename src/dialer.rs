@@ -19,6 +19,9 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
+use std::sync::atomic::{AtomicU64, Ordering};
+pub static UP: AtomicU64 = AtomicU64::new(0);
+pub static DOWN: AtomicU64 = AtomicU64::new(0);
 pub const MAX_SESSIONS: usize = 256;
 const WAIT: Duration = Duration::from_secs(30);
 fn limits() -> Option<WebSocketConfig> {
@@ -97,7 +100,9 @@ async fn pump<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Unp
                 _=>return Ok(())
             }
         };
+        let bytes = msg.len() as u64;
         timeout(WAIT, dst.send(msg)).await??;
+        (if upstream { &UP } else { &DOWN }).fetch_add(bytes, Ordering::Relaxed);
     }
 }
 async fn relay<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Unpin>(
@@ -243,6 +248,8 @@ mod tests {
                 upstream.next().await.unwrap().unwrap(),
                 Message::binary(vec![1, 2])
             );
+            assert_eq!(UP.load(Ordering::Relaxed), 2);
+            assert_eq!(DOWN.load(Ordering::Relaxed), 5);
             local.close(None).await.unwrap();
             task.await.unwrap().unwrap();
         })

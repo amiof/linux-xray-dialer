@@ -2,6 +2,14 @@ use crate::tls;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Proxy,
+    Tun,
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Profile {
     pub backend: tls::Backend,
@@ -14,6 +22,20 @@ pub struct Profile {
     pub early: u16,
     pub xray: PathBuf,
     pub socks: u16,
+    #[serde(default)]
+    pub mode: Mode,
+    #[serde(default)]
+    pub tun_engine: TunEngine,
+    #[serde(default)]
+    pub sing_box: Option<PathBuf>,
+}
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq)]
+pub enum TunEngine {
+    #[default]
+    #[serde(rename = "sing-box")]
+    SingBox,
+    #[serde(rename = "xray")]
+    Xray,
 }
 impl Profile {
     pub fn url(&self) -> String {
@@ -25,6 +47,11 @@ impl Profile {
         format!("wss://{}{port}{}", self.host, self.path)
     }
     pub fn validate(&self) -> Result<()> {
+        #[cfg(windows)]
+        ensure!(
+            matches!(self.backend, tls::Backend::Rustls),
+            "use rustls on Windows"
+        );
         for s in [&self.address, &self.host] {
             ensure!(
                 !s.is_empty()
@@ -59,15 +86,13 @@ use serde_json::json;
 use std::{
     env, fs,
     io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 pub fn private(path: &Path) -> Result<fs::File> {
-    Ok(fs::OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(path)?)
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    Ok(options.write(true).create_new(true).open(path)?)
 }
 fn ask(prompt: &str) -> Result<String> {
     eprint!("{prompt} ");
@@ -78,15 +103,20 @@ fn ask(prompt: &str) -> Result<String> {
 }
 // Profiles configured outside the project may only contain the PATH lookup name.
 pub fn resolve_xray(saved: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    if saved == Path::new("xray") && env::var_os("XRAY").is_none() {
+        return Ok("xray.exe".into());
+    }
     if saved != Path::new("xray") {
         return Ok(saved.to_owned());
     }
     if let Some(path) = env::var_os("XRAY") {
         return fs::canonicalize(path).context("check XRAY executable path");
     }
-    if env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .any(|dir| dir.join("xray").is_file())
-    {
+    if env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|dir| {
+        dir.join(if cfg!(windows) { "xray.exe" } else { "xray" })
+            .is_file()
+    }) {
         return Ok(saved.to_owned());
     }
     let exe = env::current_exe()?;
@@ -104,7 +134,7 @@ pub fn resolve_xray(saved: &Path) -> Result<PathBuf> {
 pub fn configure(path: &Path, link: Option<String>) -> Result<()> {
     let xray = if let Some(x) = env::var_os("XRAY") {
         fs::canonicalize(x)?
-    } else if Path::new("Xray-linux-64/xray").is_file() {
+    } else if cfg!(unix) && Path::new("Xray-linux-64/xray").is_file() {
         fs::canonicalize("Xray-linux-64/xray")?
     } else {
         PathBuf::from("xray")
@@ -123,6 +153,9 @@ pub fn configure(path: &Path, link: Option<String>) -> Result<()> {
         encryption: "none".into(),
         early: 0,
         xray,
+        mode: Mode::Proxy,
+        tun_engine: TunEngine::SingBox,
+        sing_box: None,
         socks: env::var("DIALER_SOCKS").unwrap_or("10808".into()).parse()?,
     };
     if let Some(file) = link {
@@ -161,7 +194,7 @@ impl Profile {
             "inbounds": [{
                 "listen": "127.0.0.1", "port": self.socks, "protocol": "socks",
                 "settings": {
-                    "auth": "noauth", "udp": false
+                    "auth": "noauth", "udp": self.mode == Mode::Tun
                 }
             }],
             "outbounds": [{
@@ -223,6 +256,12 @@ fn finish(p: &mut Profile) -> Result<()> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default)]
+    tun_engine: TunEngine,
+    #[serde(default)]
+    sing_box: Option<PathBuf>,
     xray: PathBuf,
     vless: String,
     socks: u16,
@@ -239,6 +278,9 @@ pub fn from_file(data: &[u8]) -> Result<Profile> {
         xray: cfg.xray,
         backend: cfg.backend,
         socks: cfg.socks,
+        mode: cfg.mode,
+        tun_engine: cfg.tun_engine,
+        sing_box: cfg.sing_box,
         address: String::new(),
         host: String::new(),
         port: 443,

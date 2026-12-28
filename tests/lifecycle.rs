@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use std::{fs, os::unix::fs::MetadataExt, process::Command};
 
 #[test]

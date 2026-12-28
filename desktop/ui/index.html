@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><title>Native Dialer</title>
+  <link rel="stylesheet" href="style.css" />
+  <body>
+    <header>
+      <strong dir="ltr"
+        ><svg width="38" height="32" viewBox="0 0 42 32">
+          <path
+            d="M1 17H10L16 4L23 28L30 13H41"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3.5"
+          />
+        </svg>
+        Native Dialer</strong
+      ><span id="state" role="status"><span data-text="checking"></span></span
+      ><button id="open"><span data-text="open"></span></button
+      ><button id="edit"><span data-text="edit"></span></button>
+      <button type="button" class="language">English</button>
+    </header>
+    <main>
+      <div id="error" role="alert" hidden></div>
+      <section class="routing">
+        <div class="switch" dir="ltr">
+          <button id="proxy" aria-pressed="true">Proxy</button
+          ><button id="tun" aria-pressed="false">TUN</button>
+        </div>
+        <small id="scope"></small>
+      </section>
+      <section class="bar">
+        <div>
+          <small><span data-text="fileLabel"></span></small>
+          <div dir="ltr" id="file">—</div>
+        </div>
+        <button id="validate"><span data-text="validate"></span></button
+        ><button id="restart"><span data-text="restart"></span></button
+        ><button class="primary" id="toggle" disabled>
+          <span data-text="start"></span>
+        </button>
+      </section>
+      <div class="grid">
+        <section class="connection">
+          <h2>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 12h14M9 8l-4 4 4 4m6-8 4 4-4 4M3 5v14M21 5v14" /></svg
+            ><span data-text="connection"></span>
+          </h2>
+          <h3 id="host" dir="ltr">—</h3>
+          <dl id="facts"></dl>
+          <p id="legacy"></p>
+        </section>
+        <section class="traffic">
+          <h2>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M2 13h5l3-9 4 16 3-10 2 3h3" /></svg
+            ><span data-text="traffic"></span
+            ><small><span data-text="period"></span></small>
+          </h2>
+          <div class="rates">
+            <div class="down">
+              <span data-text="download"></span><b id="down">—</b
+              ><small id="downTotal"></small>
+            </div>
+            <div class="up">
+              <span data-text="upload"></span><b id="up">—</b
+              ><small id="upTotal"></small>
+            </div>
+          </div>
+          <canvas id="chart" data-label="chart"></canvas>
+        </section>
+      </div>
+      <section class="events">
+        <h2>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M4 6l6 6-6 6m9 0h7" /></svg
+          ><span data-text="events"></span
+          ><small><span data-text="order"></span></small
+          ><input type="search" id="filter" data-label="search" /><button
+            id="pause"
+          >
+            <span data-text="pause"></span>
+          </button>
+        </h2>
+        <pre id="logs" dir="ltr"></pre>
+      </section>
+    </main>
+    <dialog id="settings">
+      <form id="form">
+        <h2>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M3 7h5m4 0h9M3 17h10m4 0h4M8 4h4v6H8zM13 14h4v6h-4z"
+            /></svg
+          ><span data-text="settings"></span
+          ><button type="button" class="language">English</button
+          ><button type="button" id="close" data-label="close">×</button>
+        </h2>
+        <label for="xray"><span data-text="path"></span></label>
+        <div class="row">
+          <input id="xray" required dir="ltr" /><button
+            type="button"
+            id="browse"
+          >
+            <span data-text="browse"></span></button
+          ><button
+            type="button"
+            id="getXray"
+            data-text="downloadLatest"
+          ></button>
+        </div>
+        <label for="vless"><span data-text="link"></span></label>
+        <div class="row">
+          <input
+            type="password"
+            dir="ltr"
+            id="vless"
+            required
+            placeholder="vless://…"
+            autocomplete="off"
+          /><button type="button" id="show">
+            <span data-text="show"></span>
+          </button>
+        </div>
+        <p><span data-text="tlsNote"></span></p>
+        <div class="row">
+          <label
+            ><span data-text="port"></span
+            ><input
+              type="number"
+              dir="ltr"
+              min="1"
+              max="65535"
+              id="socks"
+              required /></label
+          ><label
+            ><span data-text="backend"></span
+            ><select id="backend">
+              <option value="rustls">Rustls</option>
+              <option value="openssl">OpenSSL</option>
+            </select></label
+          >
+        </div>
+        <p><span data-text="proxyNote"></span></p>
+        <label
+          ><span data-text="mode"></span
+          ><select id="mode">
+            <option value="proxy" data-text="proxyLabel"></option>
+            <option value="tun" data-text="tunLabel"></option></select
+        ></label>
+        <div id="helper" hidden>
+          <label
+            ><span data-text="engine"></span
+            ><select id="engine">
+              <option value="sing-box">sing-box</option>
+              <option value="xray">Xray</option>
+            </select></label
+          >
+          <div id="singFields">
+            <label for="singBox" data-text="helperPath"></label>
+            <div class="row">
+              <input id="singBox" dir="ltr" placeholder="sing-box" /><button
+                type="button"
+                id="browseTun"
+                data-text="browse"
+              ></button
+              ><button
+                type="button"
+                id="getSing"
+                data-text="downloadLatest"
+              ></button>
+            </div>
+          </div>
+          <small id="privileges"></small>
+          <div>
+            <button
+              hidden
+              id="setupTun"
+              type="button"
+              data-text="setupTun"
+            ></button>
+          </div>
+        </div>
+        <div id="progress" role="status"></div>
+        <div id="problem" role="alert"></div>
+        <button class="primary" id="save">
+          <span data-text="save"></span>
+        </button>
+      </form>
+    </dialog>
+    <script src="app.js"></script>
+  </body>
+</html>

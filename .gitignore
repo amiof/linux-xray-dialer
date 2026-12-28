@@ -5,3 +5,7 @@
 __pycache__/
 
 /config.json
+
+/desktop/target/
+/desktop/gen/
+/desktop/config.json
