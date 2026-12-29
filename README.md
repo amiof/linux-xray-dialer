@@ -7,9 +7,9 @@ XHTTP links use the same local Xray Browser Dialer channel. Use `type=xhttp&secu
 ## Quick start with the desktop app
 
 1. Extract the x64 archive for your OS. Keep the CLI and the UI together, including WebView2Loader.dll on Windows. Launch `native-dialer-ui` or `native-dialer-ui.exe`.
-2. Open **Settings**, choose **Download latest** next to Xray or browse to a trusted executable. Set the local SOCKS5 port. In Configs, use Add manually or Import from clipboard, then select the saved VLESS link. Windows uses Rustls.
+2. Open **Settings**, choose **Download latest** next to Xray or browse to a trusted executable. Set the local SOCKS5 port. Windows uses Rustls.
 3. Choose **Proxy** or **TUN**. For TUN select the engine first. On Linux click **Install and enable TUN** for the selected engine, then approve the desktop prompt. On Windows approve UAC when starting TUN.
-4. Save, then select **Start**. For Proxy, configure your client to use SOCKS5 with remote DNS at `127.0.0.1:10808` without credentials, or use your chosen port. For TUN, no per-app proxy setup is required.
+4. Open **Configs** and choose **Add manually** or **Import from clipboard**. Choose **Select** on a saved VLESS link to save the settings and connect. If the link is already selected, choose **Connect**. For Proxy, configure your client to use SOCKS5 with remote DNS at `127.0.0.1:10808` without credentials, or use your chosen port. For TUN, no per-app proxy setup is required.
 5. Check the active engine, sessions and traffic in the dashboard. **Ready** confirms local startup. Use **Stop** to disconnect before exiting if you do not want the background service to continue.
 
 | Mode | Required executables | Linux executable that needs CAP_NET_ADMIN |
@@ -44,8 +44,6 @@ Use the English / فارسی button in the header or settings dialog to switch l
 
 The dashboard reopens the last selected file when available. Otherwise it opens config.json in the working directory if present, otherwise config.json in the per-user Native Dialer directory. You can open a different JSON file, choose Xray, edit the VLESS link, port and TLS backend, validate, start, stop and restart. Saving validates before replacing the selected file. Restart to apply changes to an active connection. Closing the window leaves the supervisor running.
 
-In Settings → Configs, import one or more VLESS links from the clipboard, one per line. Use Copy config to copy the complete link. Edit config accepts the full link as text. Deleting the selected entry clears its link from the selected file and stops a running connection after confirmation. The list uses the link name after #, falling back to the server hostname. Select saves the link with the current form settings and starts or restarts the connection. Imported links and previously selected links are stored as plaintext in saved-links.json in the private application directory.
-
 The connection panel shows the running server separately from the selected file. The graph samples forwarded WS or XHTTP payload bytes each second, excluding TLS overhead, control frames and handshake data. Totals reset on restart. The log shows up to 120 recent lines from the last 32 KiB. Switch to Requests to see the last 120 Xray access entries for SOCKS and TUN, refreshed every second. These show connection destinations, not individual HTTP requests. The supervisor keeps them in memory until it stops. Restart an existing connection after upgrading. Use `native-dialer metrics` for JSON counters. A supervisor started with an older CLI needs one restart for metrics.
 
 When a connection is ready, the dashboard uses system curl through its local SOCKS proxy to query ipwho.is for the VPN exit country and displays the request time as latency. The service sees the VPN exit IP. Use **Check again** to repeat the measurement; it is an HTTPS request time, not ICMP ping. A working curl installation is required.
@@ -56,9 +54,37 @@ Use **Download latest** beside Xray or, in TUN mode, sing-box. **Browse** and ma
 
 Downloads use system curl and tar, plus unzip on Linux. On Windows these tools must be available in System32.
 
-Use **Settings → Configs → Edit config → Edit fields** to change the server, port, UUID, WebSocket host, path or encryption. **Apply to link** updates the draft. Choose **Validate and save**, then restart an active connection.
-
 For sing-box TUN exits without IPv6 connectivity, set `"ipv4_only": true` to return only IPv4 addresses for intercepted DNS queries. With system DNS, sing-box rejects IPv6 connections so dual-stack clients can retry IPv4.
+
+### Manage saved configs
+
+Open **Settings → Configs**. **Add manually** accepts one VLESS link. **Import from clipboard** accepts one link per line. Each entry displays the name after `#`, falling back to the server hostname.
+
+| Action | What it does |
+| --- | --- |
+| **Select** | Saves the link with the current settings and starts or restarts the connection. |
+| **Copy config** | Copies the full VLESS link, including credentials. |
+| **Edit fields** | Opens the structured editor directly. Change the server, port, UUID, HTTP Host, path, SNI, network, security, ALPN, certificate pins, ECH, fingerprint, encryption or other parameters present in the link. Save from this form. |
+| **Edit text** | Opens the complete link for editing or replacement. Inside this editor, **Edit fields → Apply to link** updates the draft. Save the draft to keep the changes. |
+| **Delete** | Removes the entry after confirmation. Deleting the selected entry also clears the link from the current file and stops a running connection. |
+
+Saving changes to the selected link while connected restarts the connection. Editing another entry leaves the current connection running. Imported and previously selected links are stored in plaintext in `saved-links.json` in the private application directory. See [VLESS link behavior](#import-a-vless-link) for which TLS fields take effect.
+
+### Advanced settings
+
+Open **Settings → Advanced** and save your changes. The following optional top-level profile fields show the defaults.
+
+```json
+{
+  "performance": false,
+  "fragment": { "enabled": false, "size": 64, "interval_ms": 2 },
+  "mux": { "enabled": false, "concurrency": 8, "xudp_concurrency": 16 }
+}
+```
+
+- **Performance (WS)** uses a larger receive buffer and groups small WebSocket download frames that are already available. It uses more memory and can slow transfers. It has no effect on XHTTP. See [benchmark instructions](BENCHMARK.md#websocket-download-experiment).
+- **Fragment** splits the first TLS write into chunks of 8–16384 bytes with a delay of 0–50 ms between chunks. Longer delays can slow setup. Disable it for XHTTP links using Xray TLS with ECH or `pcs`.
+- **Mux** shares a VLESS connection across streams. TCP and XUDP concurrency each accept 1–128. Server support is required. This setting is separate from XHTTP XMUX.
 
 ### Routing
 
@@ -192,7 +218,7 @@ Retry **Install and enable TUN**. For Xray, the installer normally writes `/usr/
 ## Troubleshooting and boundaries
 
 * Startup failure. Check executable permissions, run validate, inspect logs, check the SOCKS port and ensure Linux /proc/net/tcp and child file descriptors are readable. Use a short config path for the Unix socket. A port collision can require another start.
-* Setup failure. Check the exact hostname, trusted CA, port and path. Only plain paths and the optional ed query are accepted. Flow, arbitrary headers, IPv6 literals and XHTTP are outside this release.
+* Setup failure. Check the exact hostname, trusted CA, port and path. Paths must start with `/` and contain no spaces or `#`. Query parameters are allowed. Encode the entire path value in the VLESS link, for example `path=%2Fws%3Fed%3D2048`. For XHTTP, use `type=xhttp` or `type=splithttp` with TLS and `mode=packet-up` or `auto`. Nonempty `flow` and IPv6 server literals are unsupported.
 * An unclean_close event means a peer disconnected without completing the WS close handshake. This was observed after successful transfers, including on the local Xray side. Verify application-level completeness. No active data is replayed.
 * Xray's token page is accessible locally. Other local clients may compete for tasks. Use an isolated network namespace on untrusted multi-user systems. Any local process can use the SOCKS port without credentials.
 * Stop terminates active sessions. An unexpected Xray exit ends the supervisor. Restart manually. The event log is append-only. Monitor disk use and rotate it while stopped. Forced termination during validation can leave a private generated JSON file in the profile directory.
