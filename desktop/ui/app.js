@@ -1,4 +1,22 @@
 const messages = {
+  advancedTab: ["پیشرفته", "Advanced"],
+  fragmentHelp: ["ارسال اولیهٔ TLS را به قطعات کوچک‌تر تقسیم می‌کند. فاصلهٔ بیشتر می‌تواند اتصال را کند کند.", "Split the first TLS write into smaller chunks. Longer intervals can slow connection setup."],
+  chunkSize: ["اندازهٔ قطعه (بایت)", "Chunk size (bytes)"],
+  chunkDelay: ["فاصله (میلی‌ثانیه)", "Interval (ms)"],
+  muxHelp: ["چند جریان را روی یک اتصال VLESS منتقل می‌کند. سازگاری به سرور بستگی دارد.", "Share a VLESS connection across streams. Requires a compatible server."],
+  tcpStreams: ["جریان‌های هم‌زمان TCP", "TCP concurrency"],
+  udpStreams: ["جریان‌های هم‌زمان XUDP", "XUDP concurrency"],
+  resetAdvanced: ["بازنشانی مقادیر پیش‌فرض", "Reset values to defaults"],
+  configsTab: ["کانفیگ‌ها", "Configs"],
+  savedLinks: ["کانفیگ‌های ذخیره‌شده", "Saved configs"],
+  pasteLinks: ["ورود از کلیپ‌بورد", "Import from clipboard"],
+  switchHint: ["انتخاب، لینک را با تنظیمات فعلی ذخیره می‌کند و اتصال را شروع یا راه‌اندازی مجدد می‌کند.", "Selecting a link saves the current settings and starts or restarts the connection."],
+  noLinks: ["هنوز کانفیگی ذخیره نشده است.", "No saved configs yet."],
+  clipboardError: ["خواندن کلیپ‌بورد ممکن نشد. یک لینک VLESS کپی کنید.", "Could not read the clipboard. Copy a VLESS link."],
+  importedLinks: ["تعداد کانفیگ‌های اضافه‌شده", "Configs added"],
+  selectLink: ["انتخاب", "Select"],
+  selectedLink: ["انتخاب‌شده", "Selected"],
+  connectLink: ["اتصال", "Connect"],
   connectionTab: ["اتصال", "Connection"],
   updateGeo: ["به‌روزرسانی", "Update now"],
   geoChecking: ["در حال بررسی نسخهٔ جدید…", "Checking for updates…"],
@@ -23,10 +41,21 @@ const messages = {
   removeRule: ["حذف قانون", "Remove rule"],
   targets: ["مقصدها", "Destinations"],
   dns: ["DNS اختیاری · خالی بگذارید تا از DNS سیستم استفاده شود", "Optional DNS · Leave blank for system DNS"],
-  editLink: ["ویرایش لینک", "Edit link"],
+  editLink: ["ویرایش فیلدها", "Edit fields"],
+  newLink: ["افزودن دستی", "Add manually"],
+  editConfig: ["ویرایش کانفیگ", "Edit config"],
+  copyConfig: ["کپی کانفیگ", "Copy config"],
+  copied: ["لینک کامل کپی شد.", "Full link copied."],
+  copyFailed: ["کپی نشد. از ویرایش متنی استفاده کنید.", "Copy failed. Open the text editor to copy manually."],
+  deleteConfig: ["حذف", "Delete"],
+  deletePrompt: ["این کانفیگ از فهرست حذف شود؟", "Remove this config from the list?"],
+  deleteCurrent: ["لینک از فهرست و فایل انتخاب‌شده پاک می‌شود و اتصال در حال اجرا متوقف می‌شود. ادامه می‌دهید؟", "This clears the link from the list and selected file and stops any running connection. Continue?"],
+  saveLink: ["ذخیره", "Save"],
+  chooseLink: ["ابتدا یک کانفیگ انتخاب کنید.", "Select a config first."],
+  duplicateLink: ["این کانفیگ قبلاً ذخیره شده است.", "This config is already saved."],
   applyLink: ["اعمال در لینک", "Apply to link"],
   serverPort: ["پورت سرور", "Server port"],
-  invalidLink: ["لینک VLESS با WebSocket و TLS وارد کنید.", "Enter a VLESS link with WebSocket and TLS."],
+  invalidLink: ["لینک VLESS با WS یا XHTTP روی TLS وارد کنید.", "Enter a VLESS link with WS or XHTTP over TLS."],
   engine: ["هستهٔ TUN", "TUN engine"],
   nativeAdmin: [
     "برای TUN داخلی Xray، نسخهٔ دارای دسترسی را انتخاب یا نصب کنید. نیازی به sing-box نیست.",
@@ -106,14 +135,24 @@ const messages = {
   settings: ["تنظیمات اتصال", "Connection settings"],
   path: ["مسیر کامل Xray", "Full path to Xray"],
   browse: ["انتخاب فایل", "Browse"],
-  link: ["لینک VLESS · WebSocket + TLS", "VLESS link · WebSocket + TLS"],
+  link: ["لینک VLESS · WS / XHTTP + TLS", "VLESS link · WS / XHTTP + TLS"],
   show: ["نمایش", "Show"],
+  allowLeaks: ["اتصال TUN بدون محافظ DNS را می‌پذیرم. ممکن است درخواست‌های DNS خارج از تونل ارسال شوند.", "Allow TUN without DNS protection. DNS queries may leave the tunnel."],
+  noSystemd: ["محافظ به systemd نیاز دارد.", "Protection requires systemd."],
+  noNft: ["nftables نصب نیست.", "nftables is missing."],
+  noResolved: ["systemd-resolved غیرفعال است یا resolvectl نصب نیست.", "systemd-resolved is inactive or resolvectl is missing."],
+  noGuard: ["سرویس محافظ نصب یا فعال نشده است.", "The protection service is missing or disabled."],
+  noPkexec: ["برای نصب گرافیکی به pkexec نیاز است.", "Graphical setup requires pkexec."],
+  dnsReady: ["محافظ DNS آماده است.", "DNS protection is ready."],
+  dnsOff: ["محافظ DNS خاموش است. ممکن است DNS سفارشی روی کل سیستم اعمال نشود.", "DNS protection is off. Custom DNS may not apply system-wide."],
+  dnsSetup: ["نصب با مجوز مدیر می‌تواند بسته‌های لازم را نصب و systemd-resolved را فعال کند و DNS سیستم را تغییر دهد.", "Setup may install missing packages, enable systemd-resolved and change system DNS with administrator approval."],
+  dnsAgent: ["پنجرهٔ تأیید مدیر در دسترس نیست. عامل احراز هویت Polkit را اجرا کنید یا حالت پروکسی را انتخاب کنید.", "No administrator prompt is available. Start a Polkit agent or choose Proxy."],
   installDns: ["نصب محافظ DNS برای TUN لینوکس", "Install Linux TUN DNS protection"],
   dnsInstalled: ["محافظ نصب شد. اتصال را دوباره راه‌اندازی کنید.", "Protection installed. Restart the connection."],
-  useSni: ["استفاده از SNI جداگانه به جای نام میزبان WebSocket", "Use separate SNI instead of WebSocket host"],
+  useSni: ["استفاده از SNI جداگانه به جای HTTP Host", "Use separate SNI instead of HTTP Host"],
   tlsNote: [
-    "فقط WS با TLS و HTTP/1.1 اجرا می‌شود. پیش‌فرض TLS نام میزبان WebSocket است. ALPN سفارشی، ECH و اثر انگشت فقط در لینک ذخیره می‌شوند.",
-    "Requires WS over TLS with HTTP/1.1. TLS defaults to the WebSocket host. Custom ALPN, ECH and fingerprint are stored in the link only.",
+    "WS و XHTTP روی TLS و HTTP/1.1 اجرا می‌شوند. XHTTP از packet-up و SNI لینک استفاده می‌کند. در WS گواهی با اعتماد سیستم بررسی می‌شود و ECH، pcs و اثر انگشت اعمال نمی‌شوند. در XHTTP با ECH یا pcs، هستهٔ Xray مسئول TLS است.",
+    "WS and XHTTP use TLS over HTTP/1.1. XHTTP uses packet-up and the link SNI. WS uses system trust and ignores ECH, pcs and fingerprint. XHTTP with ECH or pcs uses Xray TLS.",
   ],
   port: ["پورت SOCKS5", "SOCKS5 port"],
   backend: ["موتور TLS", "TLS backend"],
@@ -266,6 +305,8 @@ function lock(value) {
     "browse",
     "browseTun",
     "browseAssets",
+    "pasteLinks",
+    "newLink",
     "getXray",
     "getSing",
     "setupTun",
@@ -273,6 +314,7 @@ function lock(value) {
     "tun",
   ])
     $(id).disabled = value;
+  for (const button of $("linkList").querySelectorAll("button")) button.disabled = value;
   $("restart").disabled = value || !running || !selected;
   $("validate").disabled = value || !selected;
   $("toggle").disabled = value || (!running && !selected);
@@ -314,7 +356,7 @@ function renderDetails(m) {
     [
       tr("mode"),
       c &&
-        (c.mode === "tun" ? "TUN · " + (c.tun_engine || "sing-box") : "Proxy"),
+        (c.mode === "tun" ? "TUN · " + (c.tun_engine || "sing-box") + (c.allow_dns_leaks && !selected?.windows ? " · DNS ⚠" : "") : "Proxy"),
     ],
     [tr("server"), c && c.address + ":" + c.port],
     ["SOCKS5", c && "127.0.0.1:" + c.socks],
@@ -386,10 +428,36 @@ function showMode(m) {
     $(key).setAttribute("aria-pressed", String(mode === key));
   $("scope").textContent = tr(mode ? mode + "Label" : "unknown");
 }
+let dnsIssues = null;
+let dnsRequest = 0;
+function renderDns() {
+  const off = $("allowLeaks").checked;
+  const install = !off && dnsIssues?.length && !dnsIssues.includes("noSystemd") && !dnsIssues.includes("noPkexec");
+  $("installDns").hidden = !install;
+  $("dnsStatus").textContent = off ? tr("dnsOff") : !dnsIssues ? "" :
+    dnsIssues.length ? [...dnsIssues, ...(install ? ["dnsSetup"] : [])].map(tr).join(" ") : tr("dnsReady");
+}
+async function refreshDns() {
+  const request = ++dnsRequest;
+  dnsIssues = null;
+  renderDns();
+  if (selected?.windows || $("mode").value !== "tun" || $("allowLeaks").checked) return;
+  try {
+    const issues = await command("dnsStatus", !!$("dns").value.trim());
+    if (request === dnsRequest) dnsIssues = issues;
+  } catch (e) {
+    if (request === dnsRequest) $("problem").textContent = String(e);
+  }
+  renderDns();
+}
+$("allowLeaks").onchange = () => { syncMode(); refreshDns(); };
+$("dns").addEventListener("change", refreshDns);
+$("mode").addEventListener("change", refreshDns);
 function syncMode() {
   const tun = $("mode").value === "tun";
   $("helper").hidden = !tun;
-  $("installDns").hidden = !tun || selected?.windows;
+  $("dnsPanel").hidden = !tun || selected?.windows;
+  renderDns();
   $("setupTun").hidden = !!selected?.windows;
   const native = $("engine").value === "xray";
   $("singFields").hidden = native;
@@ -402,9 +470,11 @@ function syncMode() {
 function restartNeeded() {
   return (
     running &&
-    ($("mode").value !== (previous?.connection?.mode || "proxy") ||
+    (JSON.stringify(readAdvanced()) !== JSON.stringify(advancedValues(previous?.connection)) ||
+      $("mode").value !== (previous?.connection?.mode || "proxy") ||
       ($("mode").value === "tun" &&
-        $("engine").value !== (previous?.connection?.tun_engine || "sing-box")))
+        ($("engine").value !== (previous?.connection?.tun_engine || "sing-box") ||
+          (!selected.windows && $("allowLeaks").checked !== !!previous?.connection?.allow_dns_leaks))))
   );
 }
 $("mode").onchange = syncMode;
@@ -525,16 +595,17 @@ function edit(mode) {
   $("problem").textContent = "";
   downloadState = null;
   displayDownload();
-  $("vless").type = "password";
-  $("show").textContent = tr("show");
   $("mode").value = mode || c.mode || "proxy";
   $("engine").value = c.tun_engine || "sing-box";
+  loadAdvanced(c);
   $("dns").value = c.dns || "";
+  $("allowLeaks").checked = !selected.windows && c.allow_dns_leaks === true;
+  refreshDns();
   $("assets").value = c.routing?.assets || "";
   resetCategories();
   $("rules").replaceChildren();
   for (const rule of c.routing?.rules || []) addRule(rule);
-  showTab($("connectionTab"));
+  showTab(c.vless || mode ? $("connectionTab") : $("configsTab"));
   $("singBox").value = c.sing_box || "";
   syncMode();
   $("settings").showModal();
@@ -600,17 +671,24 @@ $("settings").oncancel = (e) => {
 $("getXray").onclick = () => download("xray");
 $("setupTun").onclick = () => download($("engine").value, true);
 $("getSing").onclick = () => download("sing-box");
-async function run(action, data) {
+async function run(action, data, activate = false) {
   lock(true);
   notice();
   try {
+    const config = selected?.config;
+    if (["start", "restart"].includes(action) && config?.mode === "tun" &&
+        !selected.windows && !config.allow_dns_leaks &&
+        (await command("dnsStatus", !!config.dns)).length) {
+      edit();
+      return;
+    }
     const result = await command(
       action === "browseTun" ? "browse" : action,
       data,
     );
     if (["load", "open", "new"].includes(action) && result) {
       selected = result;
-      $("file").textContent = $("file").title = result.path;
+      showConfigName();
       if (result.resume && result.config.mode === "tun")
         await command(result.resume);
       if (action !== "load" || !result.config.vless) edit();
@@ -622,8 +700,17 @@ async function run(action, data) {
     else if (action === "browseTun" && result) $("singBox").value = result;
     else if (action === "save") {
       selected.config = data;
+      $("vless").value = data.vless;
+      showConfigName();
       $("settings").close();
-      if (restartNeeded()) await command("restart");
+      if (activate || restartNeeded()) {
+        if (!selected.windows && data.mode === "tun" && !data.allow_dns_leaks &&
+            (await command("dnsStatus", !!data.dns)).length) {
+          edit();
+          return;
+        }
+        await command(running ? "restart" : "start");
+      }
       notice(tr("saved"), "saved");
     } else if (action === "validate") notice(tr("validated"), "validated");
   } catch (e) {
@@ -634,8 +721,47 @@ async function run(action, data) {
     refresh();
   }
 }
-const settingsTabs = [$("connectionTab"), $("routeTab")];
+function advancedValues(c = {}) {
+  return {
+    fragment: { enabled: false, size: 64, interval_ms: 2, ...c.fragment },
+    mux: { enabled: false, concurrency: 8, xudp_concurrency: 16, ...c.mux },
+  };
+}
+function loadAdvanced(c) {
+  const {fragment, mux} = advancedValues(c);
+  $("fragment").checked = fragment.enabled;
+  $("chunkSize").value = fragment.size;
+  $("chunkDelay").value = fragment.interval_ms;
+  $("mux").checked = mux.enabled;
+  $("tcpStreams").value = mux.concurrency;
+  $("udpStreams").value = mux.xudp_concurrency;
+  syncAdvanced();
+}
+function readAdvanced() {
+  return {
+    fragment: { enabled: $("fragment").checked, size: Number($("chunkSize").value), interval_ms: Number($("chunkDelay").value) },
+    mux: { enabled: $("mux").checked, concurrency: Number($("tcpStreams").value), xudp_concurrency: Number($("udpStreams").value) },
+  };
+}
+function syncAdvanced() {
+  for (const id of ["fragment", "mux"]) {
+    const group = $(id + "Fields");
+    group.disabled = !$(id).checked;
+    if (group.disabled) {
+      for (const input of group.querySelectorAll("input")) {
+        if (!input.value || input.validity.rangeOverflow || input.validity.rangeUnderflow || input.validity.stepMismatch)
+          input.value = input.defaultValue;
+      }
+    }
+  }
+  syncMode();
+}
+$("advanced").oninput = syncAdvanced;
+$("resetAdvanced").onclick = () => loadAdvanced({fragment:{enabled:$("fragment").checked}, mux:{enabled:$("mux").checked}});
+const settingsTabs = [$("connectionTab"), $("configsTab"), $("routeTab"), $("advancedTab")];
 function showTab(active) {
+  $("save").hidden = active === $("configsTab");
+  if (active === $("configsTab")) loadLinks();
   for (const tab of settingsTabs) {
     tab.setAttribute("aria-selected", String(tab === active));
     tab.tabIndex = tab === active ? 0 : -1;
@@ -648,14 +774,15 @@ for (const tab of settingsTabs) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const next = event.key === "Home" ? settingsTabs[0] : event.key === "End"
-      ? settingsTabs[1] : settingsTabs.find(item => item !== tab);
+      ? settingsTabs.at(-1) : settingsTabs[(settingsTabs.indexOf(tab) +
+        ((event.key === "ArrowRight") !== (language === "fa") ? 1 : -1) + settingsTabs.length) % settingsTabs.length];
     showTab(next);
     next.focus();
   };
 }
 $("form").addEventListener("invalid", event => {
   if ($("form").querySelector(":invalid") === event.target)
-    showTab($("routes").contains(event.target) ? $("routeTab") : $("connectionTab"));
+    showTab($("advanced").contains(event.target) ? $("advancedTab") : $("routes").contains(event.target) ? $("routeTab") : $("connectionTab"));
 }, true);
 let geoPath, geoError;
 function geoStatus() {
@@ -687,7 +814,17 @@ async function updateGeo() {
 $("updateGeo").onclick = updateGeo;
 $("form").onsubmit = (e) => {
   e.preventDefault();
-  run("save", {
+  if (busy || !$("configs").hidden) return;
+  if (!$("vless").value) {
+    showTab($("configsTab"));
+    $("problem").textContent = tr("chooseLink");
+    return;
+  }
+  run("save", formValues());
+};
+function formValues() {
+  return {
+    ...readAdvanced(),
     xray: $("xray").value.trim(),
     vless: $("vless").value.trim(),
     backend: $("backend").value,
@@ -704,21 +841,201 @@ $("form").onsubmit = (e) => {
     socks: Number($("socks").value),
     mode: $("mode").value,
     tun_engine: $("engine").value,
+    allow_dns_leaks: !selected.windows && $("allowLeaks").checked,
     sing_box: $("singBox").value.trim() || null,
-  });
-};
+  };
+}
 $("installDns").onclick = async () => {
   $("installDns").disabled = true;
   try {
     await command("installDns");
     $("problem").textContent = tr("dnsInstalled");
   } catch (e) {
-    $("problem").textContent = String(e);
+    $("problem").textContent = String(e).includes("No authentication agent found") ? tr("dnsAgent") : String(e);
   } finally {
+    await refreshDns();
     $("installDns").disabled = false;
   }
 };
-const linkKeys = {type:"network", security:"security", sni:"sni", alpn:"alpn", echConfigList:"echConfigList", fp:"fp"};
+let links = [];
+let linkRequest = 0;
+function linkInfo(link) {
+  const {url, fields} = parseLink(link);
+  if (!url.username || !["ws", "xhttp", "splithttp"].includes(fields.type) || fields.security !== "tls")
+    throw new Error(tr("invalidLink"));
+  let name = url.hash.slice(1);
+  try { name = decodeURIComponent(name); } catch {}
+  return {name: name.trim() || url.hostname, type: fields.type === "ws" ? "WS" : "XHTTP"};
+}
+function showConfigName() {
+  const file = $("file");
+  file.title = selected.path;
+  try { file.textContent = linkInfo(selected.config.vless).name; }
+  catch { file.textContent = selected.path; }
+}
+async function copyConfig(link) {
+  try {
+    if (selected.windows) await navigator.clipboard.writeText(link);
+    else await invoke("copy_link", {link});
+    $("linkFeedback").textContent = tr("copied");
+  } catch { $("linkFeedback").textContent = tr("copyFailed"); }
+}
+let originalLink = "";
+function openRaw(link, deleting = false) {
+  originalLink = link;
+  const active = link && selected.config.vless.trim() === link;
+  $("rawTitle").textContent = deleting ? linkInfo(link).name : tr(link ? "editConfig" : "newLink");
+  $("rawFields").hidden = $("rawLink").disabled = deleting;
+  $("rawLink").value = deleting ? "" : link;
+  $("deleteHint").hidden = !deleting;
+  $("deleteHint").textContent = tr(active ? "deleteCurrent" : "deletePrompt");
+  $("rawError").textContent = "";
+  $("rawSubmit").textContent = tr(deleting ? "deleteConfig" : active && running ? "apply" : "saveLink");
+  $("rawDialog").showModal();
+  if (deleting) $("rawCancel").focus();
+  else $("rawLink").focus();
+}
+$("newLink").onclick = () => openRaw("");
+$("rawCancel").onclick = () => $("rawDialog").close();
+$("rawDialog").oncancel = event => { if (busy) event.preventDefault(); };
+$("rawDialog").onclose = () => { $("rawLink").value = originalLink = ""; };
+$("rawForm").onsubmit = async event => {
+  event.preventDefault();
+  if (busy) return;
+  const old = originalLink;
+  const link = $("rawLink").value.trim();
+  const active = old && selected.config.vless.trim() === old;
+  const deleting = $("rawLink").disabled;
+  if (!deleting) {
+    try {
+      if (/\r|\n/.test(link)) throw new Error();
+      linkInfo(link);
+    } catch { $("rawError").textContent = tr("invalidLink"); return; }
+    if (old === link) { $("rawDialog").close(); return; }
+    if (links.includes(link) || link === selected.config.vless.trim()) {
+      $("rawError").textContent = tr("duplicateLink");
+      return;
+    }
+  }
+  ++linkRequest;
+  lock(true);
+  $("rawSubmit").disabled = $("rawCancel").disabled = $("editLink").disabled = true;
+  $("problem").textContent = $("linkFeedback").textContent = "";
+  try {
+    const restart = active && running && !deleting;
+    if (active && deleting && running) await command("stop");
+    if (active && !deleting) await command("save", {...selected.config, vless: link});
+    links = await command("changeLink", {old, link});
+    if (active) {
+      selected.config.vless = $("vless").value = link;
+      showConfigName();
+    }
+    $("rawDialog").close();
+    renderLinks();
+    if (restart) await command("restart");
+  } catch (e) {
+    $($("rawDialog").open ? "rawError" : "problem").textContent = String(e);
+  } finally {
+    $("rawSubmit").disabled = $("rawCancel").disabled = $("editLink").disabled = false;
+    lock(false);
+    refresh();
+  }
+};
+function renderLinks() {
+  const list = $("linkList");
+  list.replaceChildren();
+  const current = selected?.config.vless?.trim();
+  const items = new Set(links);
+  if (current) items.add(current);
+  for (const link of items) {
+    let info;
+    try { info = linkInfo(link); } catch { continue; }
+    const row = document.createElement("div");
+    row.className = "row configRow";
+    const title = document.createElement("bdi");
+    title.textContent = info.name;
+    const type = document.createElement("small");
+    type.textContent = info.type;
+    row.append(title, type);
+    if (link === current) {
+      row.classList.add("currentLink");
+      const badge = document.createElement("small");
+      badge.textContent = tr("selectedLink");
+      row.append(badge);
+    }
+    {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.disabled = busy;
+      button.textContent = tr(link !== current ? "selectLink" : running ? "restart" : "connectLink");
+      button.onclick = async () => {
+        if (busy) return;
+        if (!$("form").reportValidity()) return;
+        const values = {...formValues(), vless: link};
+        lock(true);
+        try {
+          const keep = [link];
+          if (current && current.startsWith("vless://")) keep.push(current);
+          links = await command("addLinks", keep);
+          await run("save", values, true);
+        } catch (e) { $("problem").textContent = String(e); }
+        finally { lock(false); }
+      };
+      row.append(button);
+    }
+    const actions = document.createElement("div");
+    actions.className = "configActions";
+    for (const [key, handler] of [
+      ["copyConfig", () => copyConfig(link)],
+      ["editConfig", () => openRaw(link)],
+      ["deleteConfig", () => openRaw(link, true)],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.disabled = busy;
+      button.textContent = tr(key);
+      button.setAttribute("aria-label", tr(key) + " · " + info.name);
+      button.onclick = handler;
+      actions.append(button);
+    }
+    row.append(actions);
+    list.append(row);
+  }
+  if (!list.childElementCount) list.textContent = tr("noLinks");
+}
+async function loadLinks() {
+  const request = ++linkRequest;
+  $("linkFeedback").textContent = "";
+  renderLinks();
+  try {
+    const saved = await command("links");
+    if (request === linkRequest) { links = saved; renderLinks(); }
+  } catch (e) { $("problem").textContent = String(e); }
+}
+$("pasteLinks").onclick = async () => {
+  if (busy) return;
+  lock(true);
+  ++linkRequest;
+  $("problem").textContent = $("linkFeedback").textContent = "";
+  try {
+    let text;
+    try {
+      text = selected.windows ? await navigator.clipboard.readText() : await invoke("clipboard_text");
+    } catch { throw tr("clipboardError"); }
+    const rows = [...new Set(text.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
+    try {
+      if (!rows.length) throw new Error();
+      rows.forEach(linkInfo);
+    } catch { throw tr("invalidLink"); }
+    const before = new Set(await command("links"));
+    before.add(selected.config.vless?.trim());
+    links = await command("addLinks", rows);
+    $("linkFeedback").textContent = tr("importedLinks") + " · " + rows.filter(link => !before.has(link)).length;
+    renderLinks();
+  } catch (e) { $("problem").textContent = String(e); }
+  finally { lock(false); }
+};
+const linkKeys = {type:"network", security:"security", sni:"sni", alpn:"alpn", ech:"echConfigList", pcs:"pcs", fp:"fp"};
 function parseLink(value) {
   const url = new URL(value.trim());
   const fields = Object.fromEntries(url.searchParams);
@@ -727,12 +1044,13 @@ function parseLink(value) {
 }
 $("editLink").onclick = () => {
   try {
-    const { url, fields } = parseLink($("vless").value);
-    $("useSni").checked = fields.useSni === "1";
+    const { url, fields } = parseLink($("rawLink").value);
+    $("useSni").checked = fields.useSni === "1" || (fields.useSni == null && ["xhttp","splithttp"].includes(fields.type));
     $("extraFields").replaceChildren();
     for (const [key, id] of Object.entries(linkKeys)) $(id).value = fields[key] || "";
+    $("echConfigList").value = fields.ech || fields.echConfigList || "";
     for (const [key, value] of Object.entries(fields)) {
-      if (Object.hasOwn(linkKeys, key) || ["host","path","encryption","useSni"].includes(key)) continue;
+      if (Object.hasOwn(linkKeys, key) || ["host","path","encryption","useSni","echConfigList"].includes(key)) continue;
       const label = document.createElement("label"), input = document.createElement("input");
       label.textContent = key;
       input.dir = "ltr";
@@ -748,17 +1066,17 @@ $("editLink").onclick = () => {
     $("wsHost").placeholder = fields.sni || url.hostname;
     $("wsPath").value = fields.path || "/";
     $("encryption").value = fields.encryption || "none";
-    $("problem").textContent = "";
+    $("rawError").textContent = "";
     $("linkDialog").showModal();
   } catch {
-    $("problem").textContent = tr("invalidLink");
+    $("rawError").textContent = tr("invalidLink");
   }
 };
 $("cancelLink").onclick = () => $("linkDialog").close();
 $("linkDialog").onclose = () => $("linkForm").reset();
 $("linkForm").onsubmit = (event) => {
   event.preventDefault();
-  const { url, fields } = parseLink($("vless").value);
+  const { url, fields } = parseLink($("rawLink").value);
   url.hostname = $("address").value;
   url.username = $("uuid").value;
   if ($("serverPort").value !== (url.port || "443")) url.port = $("serverPort").value;
@@ -775,16 +1093,12 @@ $("linkForm").onsubmit = (event) => {
     if (value) url.searchParams.set(key, value);
     else url.searchParams.delete(key);
   };
-  update("useSni", $("useSni").checked ? "1" : "");
+  update("useSni", $("useSni").checked ? "1" : ["xhttp","splithttp"].includes($("network").value) ? "0" : "");
   for (const [key, id] of Object.entries(linkKeys)) update(key, $(id).value);
+  url.searchParams.delete("echConfigList");
   for (const input of $("extraFields").querySelectorAll("input")) update(input.dataset.key, input.value);
-  $("vless").value = url.href;
+  $("rawLink").value = url.href;
   $("linkDialog").close();
-};
-$("show").onclick = () => {
-  const v = $("vless");
-  v.type = v.type === "text" ? "password" : "text";
-  $("show").textContent = v.type === "text" ? tr("hide") : tr("show");
 };
 $("close").onclick = () => $("settings").close();
 $("edit").onclick = () => (selected ? edit() : run("new"));
@@ -823,9 +1137,9 @@ function applyLanguage(next) {
   geoStatus();
   $("filter").placeholder = tr("search") + "…";
   $("xray").placeholder = tr("executable");
-  $("show").textContent = tr($("vless").type === "text" ? "hide" : "show");
   $("pause").textContent = tr(paused ? "resume" : "pause");
   if ($("settings").open) syncMode();
+  if (!$("configs").hidden) renderLinks();
   displayDownload();
   if (noticeKey) notice(tr(noticeKey), noticeKey);
   if (previous === undefined) {

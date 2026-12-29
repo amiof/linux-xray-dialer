@@ -48,7 +48,7 @@ fn default_interface() -> Option<String> {
             .filter(|r| {
                 r["dev"]
                     .as_str()
-                    .is_some_and(|s| !matches!(s, "lo" | "ndtun0" | "ndsys0"))
+                    .is_some_and(|s| !matches!(s, "lo" | "ndtun0" | "ndsys0" | "ndplain0"))
                     && !r["flags"]
                         .as_array()
                         .is_some_and(|flags| flags.iter().any(|f| f == "linkdown"))

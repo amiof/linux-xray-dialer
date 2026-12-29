@@ -129,6 +129,47 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
     p.select_uplink()?;
     let mut generated = p.generated();
     let tunnel = tun::prepare(&mut p, dir, &mut generated, check).await?;
+    if p.core_tls() {
+        let local = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = local.local_addr()?.port();
+        p.tls_port = Some(port);
+        let mut tls = serde_json::json!({"serverName":p.tls_name(),"alpn":["http/1.1"]});
+        for (key, value) in [
+            ("echConfigList", &p.ech),
+            ("pinnedPeerCertSha256", &p.pcs),
+            ("fingerprint", &p.fingerprint),
+        ] {
+            if !value.is_empty() {
+                tls[key] = serde_json::json!(value);
+            }
+        }
+        generated["inbounds"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "tag":"dialer-tls","listen":"127.0.0.1","port":port,"protocol":"dokodemo-door",
+                "settings":{"address":p.address,"port":p.port,"network":"tcp"}
+            }));
+        generated["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "tag":"remote-tls","protocol":"freedom","settings":{},
+                "streamSettings":{"network":"raw","security":"tls","tlsSettings":tls}
+            }));
+        if generated["routing"].is_null() {
+            generated["routing"] = serde_json::json!({"rules":[]});
+        }
+        generated["routing"]["rules"]
+            .as_array_mut()
+            .context("missing routing rules")?
+            .insert(
+                0,
+                serde_json::json!({
+                    "type":"field","inboundTag":["dialer-tls"],"outboundTag":"remote-tls"
+                }),
+            );
+    }
     let file = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
     let out = config::private(&file)?;
     let guard = Remove(file.clone());
@@ -204,7 +245,14 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
                 || native_tun_ready(p.interface())?;
             #[cfg(windows)]
             let ready = true;
-            if ready && owns(pid, port)? && owns(pid, p.socks)? {
+            if ready
+                && owns(pid, port)?
+                && owns(pid, p.socks)?
+                && match p.tls_port {
+                    Some(t) => owns(pid, t)?,
+                    None => true,
+                }
+            {
                 break;
             }
             sleep(Duration::from_millis(50)).await;
@@ -216,14 +264,17 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
     drop(guard);
     let mode = p.mode;
     let status = format!(
-        "Running • Xray PID {pid} • {mode:?} • {:?} • VLESS/WS/TLS • SOCKS 127.0.0.1:{}\n",
-        p.backend, p.socks
+        "Running • Xray PID {pid} • {mode:?} • {:?} • VLESS/{}/TLS • SOCKS 127.0.0.1:{}\n",
+        p.backend,
+        if p.xhttp { "XHTTP" } else { "WS" },
+        p.socks
     );
     let (tx, mut rx) = tokio::sync::watch::channel(("starting", 0));
     let started = std::time::Instant::now();
-    let connection = serde_json::json!({"mode":mode,"tun_engine":p.tun_engine,"pid":pid,"address":p.address,"host":p.host,"port":p.port,"socks":p.socks,"backend":p.backend,"xray":p.xray});
+    let connection = serde_json::json!({"mode":mode,"fragment":p.fragment,"mux":p.mux,"allow_dns_leaks":p.allow_dns_leaks,"tun_engine":p.tun_engine,"pid":pid,"address":p.address,"host":p.host,"port":p.port,"socks":p.socks,"backend":p.backend,"xray":p.xray});
     #[cfg(target_os = "linux")]
-    let dns_service = tun::dns_service(&p);
+    let dns_service =
+        (mode == config::Mode::Tun && !p.allow_dns_leaks).then(|| tun::dns_service(&p));
     let worker = dialer::run(port, p, tx);
     tokio::pin!(worker);
     tokio::select! {
@@ -237,7 +288,7 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
         None => None,
     };
     #[cfg(target_os = "linux")]
-    if mode == config::Mode::Tun {
+    if let Some(dns_service) = dns_service {
         timeout(Duration::from_secs(5), async {
             loop {
                 if Command::new("/usr/bin/systemctl")
@@ -252,9 +303,7 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
             }
         })
         .await
-        .context(
-            "Install Linux TUN DNS protection in Settings and check native-dialer-dns.service",
-        )?;
+        .with_context(|| format!("DNS protection failed to start. Check {dns_service}"))?;
     }
     #[cfg(windows)]
     let _dns_guard = if mode == config::Mode::Tun {

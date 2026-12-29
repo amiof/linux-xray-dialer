@@ -120,6 +120,22 @@
         <pre id="logs" dir="ltr"></pre>
       </section>
     </main>
+    <dialog id="rawDialog" aria-labelledby="rawTitle">
+      <form id="rawForm" autocomplete="off">
+        <h2 id="rawTitle"></h2>
+        <p id="deleteHint"></p>
+        <div id="rawFields">
+          <label for="rawLink" data-text="link"></label>
+          <textarea id="rawLink" rows="7" dir="ltr" spellcheck="false" placeholder="vless://…" required></textarea>
+          <button type="button" id="editLink" data-text="editLink"></button>
+        </div>
+        <p id="rawError" role="alert"></p>
+        <div class="row">
+          <button type="submit" class="primary" id="rawSubmit"></button>
+          <button type="button" id="rawCancel" data-text="close"></button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="linkDialog" aria-labelledby="linkTitle">
       <form id="linkForm" autocomplete="off">
         <h2 id="linkTitle" data-text="editLink"></h2>
@@ -128,8 +144,8 @@
           <label><span data-text="serverPort"></span><input id="serverPort" dir="ltr" type="number" min="1" max="65535" required /></label>
         </div>
         <label>UUID<input id="uuid" dir="ltr" required pattern="[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|[a-fA-F0-9]{32}" /></label>
-        <label>WebSocket Host<input id="wsHost" dir="ltr" pattern="[A-Za-z0-9.\-]+" /></label>
-        <label>WebSocket Path<input id="wsPath" dir="ltr" required pattern="/.*" /></label>
+        <label>HTTP Host<input id="wsHost" dir="ltr" pattern="[A-Za-z0-9.\-]+" /></label>
+        <label>HTTP Path<input id="wsPath" dir="ltr" required pattern="/.*" /></label>
         <div class="row">
           <label>SNI<input id="sni" dir="ltr" pattern="[A-Za-z0-9.\-]+" /></label>
           <label>Network<input id="network" dir="ltr" required /></label>
@@ -137,6 +153,7 @@
         </div>
         <label class="row"><input type="checkbox" id="useSni" style="width:auto;flex:none" /><span data-text="useSni"></span></label>
         <label>ALPN<input id="alpn" dir="ltr" placeholder="http/1.1" /></label>
+        <label>Certificate SHA-256 (pcs)<input id="pcs" dir="ltr" /></label>
         <label>ECH Config List<input id="echConfigList" dir="ltr" /></label>
         <label>Fingerprint<input id="fp" dir="ltr" /></label>
         <div id="extraFields"></div>
@@ -169,7 +186,15 @@
         </h2>
         <div class="switch" role="tablist" id="settingsTabs" data-label="settings">
           <button type="button" role="tab" id="connectionTab" aria-controls="connectionPanel" aria-selected="true" data-text="connectionTab"></button>
+          <button type="button" role="tab" id="configsTab" aria-controls="configs" aria-selected="false" tabindex="-1" data-text="configsTab"></button>
           <button type="button" role="tab" id="routeTab" aria-controls="routes" aria-selected="false" tabindex="-1" data-text="routeTitle"></button>
+          <button type="button" role="tab" id="advancedTab" aria-controls="advanced" aria-selected="false" tabindex="-1" data-text="advancedTab"></button>
+        </div>
+        <div id="configs" role="tabpanel" aria-labelledby="configsTab" hidden>
+          <div class="row"><strong data-text="savedLinks"></strong><button type="button" id="newLink" data-text="newLink"></button><button type="button" id="pasteLinks" data-text="pasteLinks"></button></div>
+          <p data-text="switchHint"></p>
+          <div id="linkFeedback" role="status"></div>
+          <div id="linkList"></div>
         </div>
         <div id="connectionPanel" role="tabpanel" aria-labelledby="connectionTab">
         <label for="xray"><span data-text="path"></span></label>
@@ -185,21 +210,12 @@
             data-text="downloadLatest"
           ></button>
         </div>
-        <label for="vless"><span data-text="link"></span></label>
-        <div class="row">
-          <input
-            type="password"
-            dir="ltr"
-            id="vless"
-            required
-            placeholder="vless://…"
-            autocomplete="off"
-          /><button type="button" id="show">
-            <span data-text="show"></span>
-          </button>
-          <button type="button" id="editLink" data-text="editLink"></button>
+        <input type="hidden" id="vless" />
+        <div id="dnsPanel" hidden>
+          <label class="row"><input type="checkbox" id="allowLeaks" style="width:auto;flex:none" /><span data-text="allowLeaks"></span></label>
+          <p id="dnsStatus" role="status"></p>
+          <button id="installDns" type="button" data-text="installDns" hidden></button>
         </div>
-        <button id="installDns" type="button" data-text="installDns" hidden></button>
         <label><span data-text="dns"></span>
           <input id="dns" dir="ltr" />
         </label>
@@ -262,6 +278,25 @@
             ></button>
           </div>
         </div>
+        </div>
+        <div id="advanced" role="tabpanel" aria-labelledby="advancedTab" hidden>
+          <section>
+            <label class="row"><input type="checkbox" id="fragment" />Fragment</label>
+            <p data-text="fragmentHelp"></p>
+            <fieldset id="fragmentFields">
+              <label><span data-text="chunkSize"></span><input id="chunkSize" value="64" type="number" dir="ltr" min="8" max="16384" required /></label>
+              <label><span data-text="chunkDelay"></span><input id="chunkDelay" value="2" type="number" dir="ltr" min="0" max="50" required /></label>
+            </fieldset>
+          </section>
+          <section>
+            <label class="row"><input type="checkbox" id="mux" />Mux</label>
+            <p data-text="muxHelp"></p>
+            <fieldset id="muxFields">
+              <label><span data-text="tcpStreams"></span><input id="tcpStreams" value="8" type="number" dir="ltr" min="1" max="128" required /></label>
+              <label><span data-text="udpStreams"></span><input id="udpStreams" value="16" type="number" dir="ltr" min="1" max="128" required /></label>
+            </fieldset>
+          </section>
+          <button type="button" id="resetAdvanced" data-text="resetAdvanced"></button>
         </div>
         <div id="routes" role="tabpanel" aria-labelledby="routeTab" hidden>
           <div class="row">

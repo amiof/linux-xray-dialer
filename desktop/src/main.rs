@@ -194,20 +194,66 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
     let mut path = app.selected.lock().map_err(err)?.clone();
     match action.as_str() {
         #[cfg(target_os = "linux")]
+        "dnsStatus" => {
+            let custom = data.and_then(|v| v.as_bool()).unwrap_or(false);
+            return tauri::async_runtime::spawn_blocking(move || {
+                let mut issues = Vec::new();
+                if !Path::new("/run/systemd/system").is_dir() {
+                    return Ok(json!(["noSystemd"]));
+                }
+                if !Path::new("/usr/sbin/nft").exists() && !Path::new("/usr/bin/nft").exists() {
+                    issues.push("noNft");
+                }
+                let check = |action: &str, unit: &str| {
+                    Command::new("/usr/bin/systemctl")
+                        .args([action, "--quiet", unit])
+                        .status()
+                        .is_ok_and(|s| s.success())
+                };
+                if !check("is-active", "systemd-resolved.service")
+                    || !Path::new("/usr/bin/resolvectl").exists()
+                {
+                    issues.push("noResolved");
+                }
+                let unit = if custom {
+                    "native-dialer-dns.service"
+                } else {
+                    "native-dialer-system-dns.service"
+                };
+                if !Path::new("/etc/systemd/system").join(unit).is_file()
+                    || !check("is-enabled", unit)
+                {
+                    issues.push("noGuard");
+                }
+                if !issues.is_empty() && !Path::new("/usr/bin/pkexec").exists() {
+                    issues.push("noPkexec");
+                }
+                Ok(json!(issues))
+            })
+            .await
+            .map_err(err)?;
+        }
+        #[cfg(target_os = "linux")]
         "installDns" => {
             return tauri::async_runtime::spawn_blocking(|| {
-                let out = Command::new("/usr/bin/pkexec")
-                    .args([
-                        "--disable-internal-agent",
-                        "/bin/sh",
-                        "-c",
-                        include_str!("install-dns.sh"),
-                    ])
-                    .output()
-                    .map_err(err)?;
+                let out = tun_access::with_agent(
+                    || {
+                        Command::new("/usr/bin/pkexec")
+                            .env("LC_ALL", "C")
+                            .args([
+                                "--disable-internal-agent",
+                                "/bin/sh",
+                                "-c",
+                                include_str!("install-dns.sh"),
+                            ])
+                            .output()
+                            .map_err(err)
+                    },
+                    "DNS",
+                )?;
                 if !out.status.success() {
                     return Err(format!(
-                        "DNS setup requires nftables and systemd-resolved. {}",
+                        "DNS setup failed or cancelled. {}",
                         String::from_utf8_lossy(&out.stderr)
                     ));
                 }
@@ -295,6 +341,52 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
                     .map(|p| p.path().to_owned())
             ));
         }
+        "changeLink" => {
+            let input = data.ok_or("Missing link")?;
+            let old = input["old"].as_str().ok_or("Missing original link")?;
+            let new = input["link"].as_str().ok_or("Missing replacement")?;
+            let _guard = app.selected.lock().map_err(err)?;
+            let mut links = saved_links(&app.dir)?;
+            let mut config = if path.exists() {
+                read_config(&path)?
+            } else {
+                Value::Null
+            };
+            let current =
+                !old.is_empty() && config["vless"].as_str().is_some_and(|s| s.trim() == old);
+            if current && new.is_empty() {
+                config["vless"] = json!("");
+                write_json(&path, &config)?;
+            }
+            if let Some(i) = links.iter().position(|v| v == old) {
+                links.remove(i);
+                if !new.is_empty() && !links.iter().any(|v| v == new) {
+                    links.insert(i, new.into());
+                }
+            } else if !new.is_empty() && !links.iter().any(|v| v == new) {
+                links.push(new.into());
+            }
+            write_json(&app.dir.join("saved-links.json"), &json!(links))?;
+            return Ok(json!(links));
+        }
+        "links" | "addLinks" => {
+            let _guard = app.selected.lock().map_err(err)?;
+            let mut links = saved_links(&app.dir)?;
+            if action == "addLinks" {
+                let additions: Vec<String> =
+                    serde_json::from_value(data.ok_or("Missing links")?).map_err(err)?;
+                for link in additions {
+                    if !link.starts_with("vless://") || link.len() > 65535 {
+                        return Err("Invalid VLESS link".into());
+                    }
+                    if !links.contains(&link) {
+                        links.push(link);
+                    }
+                }
+                write_json(&app.dir.join("saved-links.json"), &json!(links))?;
+            }
+            return Ok(json!(links));
+        }
         "open" | "load" | "new" => {
             if action == "open" {
                 let Some(f) = rfd::AsyncFileDialog::new()
@@ -365,6 +457,38 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
     .await
     .map_err(err)?
 }
+#[tauri::command]
+fn clipboard_text() -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    return gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD)
+        .wait_for_text()
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Empty clipboard".into());
+    #[cfg(not(target_os = "linux"))]
+    Err("Use WebView clipboard".into())
+}
+
+#[tauri::command]
+fn copy_link(link: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        clipboard.set_text(&link);
+        clipboard.store();
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err("Use WebView clipboard".into())
+}
+
+fn saved_links(dir: &Path) -> Result<Vec<String>, String> {
+    match fs::read(dir.join("saved-links.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(err),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(err(e)),
+    }
+}
+
 fn main() {
     let dir =
         PathBuf::from(cli("init", None).expect("Place native-dialer beside native-dialer-ui"));
@@ -404,6 +528,8 @@ fn main() {
             resume: Mutex::new(resume),
         })
         .invoke_handler(tauri::generate_handler![
+            clipboard_text,
+            copy_link,
             snapshot,
             control,
             connection_probe

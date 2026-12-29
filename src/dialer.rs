@@ -37,6 +37,9 @@ fn limits() -> Option<WebSocketConfig> {
 #[derive(Deserialize, Default)]
 struct Extra {
     protocol: Option<String>,
+    referrer: Option<String>,
+    headers: Option<serde_json::Value>,
+    cookies: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct Task {
@@ -116,17 +119,36 @@ async fn relay<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Un
         result=pump(b_rx,a_tx,false)=>result.context("to_xray"),
     }
 }
+mod xhttp;
+async fn transport(p: &Profile, c: &tls::Connector) -> Result<Box<dyn tls::Stream>> {
+    if p.core_tls() {
+        let port = p.tls_port.context("ECH and pcs require managed Xray TLS")?;
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
+        tcp.set_nodelay(true)?;
+        return Ok(Box::new(tcp));
+    }
+    let tcp = TcpStream::connect((p.address.as_str(), p.port)).await?;
+    tcp.set_nodelay(true)?;
+    let stream = if p.fragment.enabled {
+        c.connect(p.tls_name(), tls::FirstWrite::new(tcp, p.fragment))
+            .await?
+    } else {
+        c.connect(p.tls_name(), tcp).await?
+    };
+    Ok(stream)
+}
 async fn session(
     mut local: Ws<TcpStream>,
     m: Message,
     p: Arc<Profile>,
     c: tls::Connector,
 ) -> Result<()> {
+    if p.xhttp {
+        return xhttp::session(local, m, &p, &c).await;
+    }
     let open = async {
         let req = request(m, &p.url())?;
-        let tcp = TcpStream::connect((p.address.as_str(), p.port)).await?;
-        tcp.set_nodelay(true)?;
-        let stream = c.connect(p.tls_name(), tcp).await?;
+        let stream = transport(&p, &c).await?;
         Ok::<_, anyhow::Error>(client_async_with_config(req, stream, limits()).await?.0)
     };
     let Ok(Ok(mut remote)) = timeout(WAIT, open).await else {

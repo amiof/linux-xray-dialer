@@ -89,6 +89,29 @@ pub fn setup(dir: &Path, selected: &str, core: &str) -> Reply {
             .output()
             .map_err(|e| format!("pkexec: {e}"))
     };
+    let result = with_agent(authorize, core)?;
+    if !result.status.success() {
+        return Err(format!(
+            "TUN setup cancelled or failed. {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    let path = PathBuf::from(String::from_utf8(result.stdout).map_err(err)?.trim());
+    if !available(&path) {
+        return Err("Could not verify CAP_NET_ADMIN".into());
+    }
+    Ok(json!(path))
+}
+
+fn missing_agent(output: &std::process::Output) -> bool {
+    !output.status.success()
+        && String::from_utf8_lossy(&output.stderr).contains("No authentication agent found")
+}
+
+pub fn with_agent(
+    authorize: impl Fn() -> Result<std::process::Output, String>,
+    core: &str,
+) -> Result<std::process::Output, String> {
     let mut result = authorize()?;
     // Only retry a missing agent. A declined or cancelled prompt is final.
     if missing_agent(&result) {
@@ -106,20 +129,5 @@ pub fn setup(dir: &Path, selected: &str, core: &str) -> Reply {
             ));
         }
     }
-    if !result.status.success() {
-        return Err(format!(
-            "TUN setup cancelled or failed. {}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        ));
-    }
-    let path = PathBuf::from(String::from_utf8(result.stdout).map_err(err)?.trim());
-    if !available(&path) {
-        return Err("Could not verify CAP_NET_ADMIN".into());
-    }
-    Ok(json!(path))
-}
-
-fn missing_agent(output: &std::process::Output) -> bool {
-    !output.status.success()
-        && String::from_utf8_lossy(&output.stderr).contains("No authentication agent found")
+    Ok(result)
 }

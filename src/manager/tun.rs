@@ -45,7 +45,7 @@ pub async fn prepare(
         return Ok(None);
     }
     #[cfg(unix)]
-    if !check {
+    if !check && !p.allow_dns_leaks {
         ensure!(
             Path::new("/etc/systemd/system")
                 .join(dns_service(p))

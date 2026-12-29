@@ -2,13 +2,9 @@ use anyhow::{Result, ensure};
 #[cfg(unix)]
 use openssl::ssl::{SslConnector, SslMethod, SslVersion};
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
 use std::pin::Pin;
 use std::sync::Arc;
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
-};
+use tokio::io::{AsyncRead, AsyncWrite};
 #[cfg(unix)]
 use tokio_openssl::SslStream;
 use tokio_rustls::{
@@ -60,7 +56,7 @@ impl Backend {
     }
 }
 impl Connector {
-    pub async fn connect(&self, name: &str, tcp: TcpStream) -> Result<Box<dyn Stream>> {
+    pub async fn connect(&self, name: &str, tcp: impl Stream + 'static) -> Result<Box<dyn Stream>> {
         match self {
             #[cfg(unix)]
             Self::Open(c) => {
@@ -74,4 +70,84 @@ impl Connector {
             )),
         }
     }
+}
+
+use crate::config::Fragment;
+use std::task::{Context, Poll};
+use tokio::time::{Duration, Sleep, sleep};
+
+// Split only the TLS client's initial write. TCP may coalesce writes on the wire.
+pub struct FirstWrite<T> {
+    inner: T,
+    options: Fragment,
+    remaining: Option<usize>,
+    delay: Option<Pin<Box<Sleep>>>,
+}
+impl<T> FirstWrite<T> {
+    pub fn new(inner: T, options: Fragment) -> Self {
+        Self {
+            inner,
+            options,
+            remaining: None,
+            delay: None,
+        }
+    }
+}
+impl<T: AsyncRead + Unpin> AsyncRead for FirstWrite<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+impl<T: AsyncWrite + Unpin> AsyncWrite for FirstWrite<T> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        if buf.is_empty() || this.remaining == Some(0) {
+            return Pin::new(&mut this.inner).poll_write(cx, buf);
+        }
+        if let Some(delay) = &mut this.delay {
+            std::task::ready!(delay.as_mut().poll(cx));
+            this.delay = None;
+        }
+        let left = this.remaining.get_or_insert(buf.len());
+        let limit = buf.len().min(*left).min(this.options.size);
+        let n = std::task::ready!(Pin::new(&mut this.inner).poll_write(cx, &buf[..limit]))?;
+        *left -= n;
+        if *left > 0 && n > 0 && this.options.interval_ms > 0 {
+            this.delay = Some(Box::pin(sleep(Duration::from_millis(
+                this.options.interval_ms,
+            ))));
+        }
+        Poll::Ready(Ok(n))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[tokio::test]
+async fn fragments_only_initial_write() {
+    use tokio::io::AsyncWriteExt;
+    let mut stream = FirstWrite::new(
+        Vec::new(),
+        Fragment {
+            enabled: true,
+            size: 8,
+            interval_ms: 1,
+        },
+    );
+    assert_eq!(stream.write(b"abcdefghijk").await.unwrap(), 8);
+    stream.write_all(b"ijk").await.unwrap();
+    assert_eq!(stream.write(b"0123456789").await.unwrap(), 10);
+    assert_eq!(stream.inner, b"abcdefghijk0123456789");
 }
