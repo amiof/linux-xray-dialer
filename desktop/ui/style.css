@@ -63,6 +63,7 @@ svg,
 }
 button,
 input,
+textarea,
 select {
   font: inherit;
   color: inherit;
@@ -312,7 +313,7 @@ header,
   color: var(--dim);
   min-width: 78px;
 }
-.switch button[aria-pressed="true"] {
+.switch button:is([aria-pressed="true"], [aria-selected="true"]) {
   color: #08241b;
   background: var(--mint);
   font-weight: bold;
@@ -360,7 +361,7 @@ select:focus {
   outline-offset: 2px;
 }
 .primary,
-.switch button[aria-pressed="true"] {
+.switch button:is([aria-pressed="true"], [aria-selected="true"]) {
   background: linear-gradient(135deg, #a0ffe4, #56e4d2);
   box-shadow:
     0 3px 22px #31eacd24,
@@ -505,3 +506,23 @@ main {
   .events h2 { padding-bottom: 5px; }
   header button, main button, #filter { padding-block: 4px; }
 }
+
+#routes { margin-block: 16px; }
+#settingsTabs { margin-top: 12px; }
+#settingsTabs button { flex: 1; }
+#geoStatus { display: block; margin: 6px 0 16px; overflow-wrap: anywhere; color: var(--mint); }
+#routes > .row { flex-wrap: wrap; }
+#updateGeo { margin-inline-start: auto; }
+.rule { margin-block: 12px; }
+.rule textarea { width: 100%; margin-top: 6px; resize: vertical; }
+.rule .row { gap: 5px; }
+.rule button { padding-inline: 9px; }
+.rule select { flex: 1; padding-inline: 6px; }
+
+.categories { margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.categories summary { cursor: pointer; padding: 8px 12px; color: var(--mint); }
+.categories input { width: 100%; }
+.categoryList { max-height: 190px; overflow-y: auto; overflow-wrap: anywhere; }
+.categoryList button { display: block; width: 100%; text-align: left; border: none; white-space: normal; }
+.categoryList button[aria-pressed="true"] { color: var(--mint); background: #72f6d41c; }
+.categoryList button[aria-pressed="true"]::before { content: "✓ "; }

@@ -13,7 +13,7 @@ use tokio::net::{UnixListener, UnixStream};
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     time::{sleep, timeout},
 };
@@ -57,6 +57,9 @@ fn process(exe: &Path) -> Command {
 }
 fn command(p: &Profile, file: &Path) -> Command {
     let mut c = process(&p.xray);
+    if let Some(dir) = &p.routing.assets {
+        c.env("XRAY_LOCATION_ASSET", dir);
+    }
     c.args(["run", "-c"])
         .arg(file)
         .env_remove("xray.browser.dialer")
@@ -120,6 +123,10 @@ fn native_tun_ready(interface: &str) -> Result<bool> {
 }
 pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
     p.xray = config::resolve_xray(&p.xray)?;
+    if p.routing.assets.is_none() {
+        p.routing.assets = crate::geodata::installed(dir).pop();
+    }
+    p.select_uplink()?;
     let mut generated = p.generated();
     let tunnel = tun::prepare(&mut p, dir, &mut generated, check).await?;
     let file = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
@@ -134,7 +141,7 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
         .await?
         .context("cannot run Xray, check executable path and permissions")?
         .success(),
-        "Xray rejected generated configuration"
+        "Xray rejected the configuration. Check routing categories and geoip.dat / geosite.dat if used"
     );
 
     if check {
@@ -180,7 +187,11 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
     }
     let mut child = command(&p, &file)
         .env("XRAY_BROWSER_DIALER", format!("127.0.0.1:{port}"))
+        .stdout(Stdio::piped())
         .spawn()?;
+    let mut access = BufReader::new(child.stdout.take().context("missing Xray stdout")?).lines();
+    let mut reading = true;
+    let mut requests = std::collections::VecDeque::new();
     #[cfg(windows)]
     let _job = windows::supervise(&child)?;
     let pid = child.id().context("missing child")?;
@@ -269,17 +280,32 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
             _ = tun::wait(&mut tunnel) => bail!("TUN helper exited"),
             _ = child.wait() => {failure=Some(anyhow::anyhow!("Xray exited"));break},
             result = &mut worker => {failure=result.err();break},
+            line = access.next_line(), if reading => match line {
+                Ok(Some(line)) if line.contains(" accepted ") || line.contains(" rejected ") => {
+                    // Keep the JSON reply within the control socket's 128 KiB limit.
+                    if line.len() <= 480 && !line.chars().any(char::is_control) {
+                        requests.truncate(119);
+                        requests.push_front(line);
+                    }
+                }
+                Ok(Some(_)) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => (),
+                _ => reading = false,
+            },
             client = listener.accept() => {
                 let (mut s,_) = client?;
                 match timeout(Duration::from_millis(500), s.read_u8()).await {
                     Ok(Ok(b'q')) => { stopping = Some(s); break }
-                    Ok(Ok(b'm')) => {
+                    Ok(Ok(op @ (b'm' | b'r'))) => {
                         use std::sync::atomic::Ordering::Relaxed;
                         let (state, active) = *rx.borrow();
-                        let reply = serde_json::json!({"connection":connection, "state":state, "active":active,
+                        let mut reply = serde_json::json!({"connection":connection, "state":state, "active":active,
                             "limit":dialer::MAX_SESSIONS,"uptime":started.elapsed().as_millis(),
                             "up":dialer::UP.load(Relaxed),"down":dialer::DOWN.load(Relaxed)});
-                        let _ = s.write_all(reply.to_string().as_bytes()).await;
+                        if op == b'r' {
+                            reply["requests"] = serde_json::json!(requests);
+                        }
+                        let _ = timeout(Duration::from_millis(500), s.write_all(reply.to_string().as_bytes())).await;
                     }
                     Ok(Ok(b's')) => {
                         let (state, active) = *rx.borrow();

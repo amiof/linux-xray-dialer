@@ -1,4 +1,27 @@
 const messages = {
+  connectionTab: ["اتصال", "Connection"],
+  updateGeo: ["به‌روزرسانی", "Update now"],
+  geoChecking: ["در حال بررسی نسخهٔ جدید…", "Checking for updates…"],
+  geoReady: ["به‌روزرسانی خودکار فعال است. نسخهٔ نصب‌شده", "Automatic updates enabled. Installed version"],
+  geoFailed: ["به‌روزرسانی انجام نشد", "Update failed"],
+  routeTitle: ["مسیریابی", "Routing"],
+  routeHint: ["اولین قانون منطبق اجرا می‌شود. مسیر پیش‌فرض پروکسی است. در هر خط یک دامنه، IP یا نام گروه بدون پیشوند بنویسید. تغییرات با اتصال مجدد اعمال می‌شوند.", "First match wins. Other traffic uses the proxy. Enter one domain, IP or group name per line without prefixes. Reconnect to apply changes."],
+  addRule: ["+ افزودن قانون", "+ Add rule"],
+  assets: ["پوشهٔ سفارشی Geo (برای استفاده از Chocolate4U خالی بگذارید)", "Custom Geo folder (leave blank for Chocolate4U)"],
+  chooseCategory: ["انتخاب دسته‌بندی‌ها", "Choose categories"],
+  searchCategory: ["جستجوی دسته‌بندی", "Search categories"],
+  noCategories: ["دسته‌ای پیدا نشد", "No matching categories"],
+  loadingCategories: ["در حال خواندن دسته‌ها…", "Loading categories…"],
+  matchKind: ["نوع مقصد", "Match type"],
+  routeAction: ["مسیر", "Action"],
+  domains: ["دامنه و زیردامنه", "Domain and subdomains"],
+  viaProxy: ["پروکسی", "Proxy"],
+  direct: ["مستقیم", "Direct"],
+  block: ["مسدود", "Block"],
+  moveUp: ["اولویت بالاتر", "Move up"],
+  moveDown: ["اولویت پایین‌تر", "Move down"],
+  removeRule: ["حذف قانون", "Remove rule"],
+  targets: ["مقصدها", "Destinations"],
   dns: ["DNS اختیاری · خالی بگذارید تا از DNS سیستم استفاده شود", "Optional DNS · Leave blank for system DNS"],
   editLink: ["ویرایش لینک", "Edit link"],
   applyLink: ["اعمال در لینک", "Apply to link"],
@@ -75,6 +98,8 @@ const messages = {
   period: ["۶۰ ثانیهٔ اخیر", "Last 60 seconds"],
   download: ["↓ دانلود", "↓ Download"],
   upload: ["↑ آپلود", "↑ Upload"],
+  requests: ["درخواست‌ها", "Requests"],
+  restartLogs: ["برای نمایش درخواست‌ها اتصال را دوباره راه‌اندازی کنید.", "Restart the connection to see requests."],
   events: ["رویدادها", "Events"],
   order: ["جدیدترین ابتدا", "Newest first"],
   pause: ["مکث", "Pause"],
@@ -138,6 +163,8 @@ let selected,
   busy = false,
   paused = false,
   logs = "",
+  requests = [],
+  showRequests = false,
   samples = [],
   polling = false;
 let probeKey, probePending = false, probeGeneration = 0;
@@ -238,6 +265,7 @@ function lock(value) {
     "validate",
     "browse",
     "browseTun",
+    "browseAssets",
     "getXray",
     "getSing",
     "setupTun",
@@ -324,7 +352,8 @@ function render(m) {
 }
 function logView() {
   const q = $("filter").value.toLowerCase();
-  const lines = logs
+  const source = showRequests ? requests?.join("\n") ?? tr("restartLogs") : logs;
+  const lines = source
     .split("\n")
     .filter((l) => l && l.toLowerCase().includes(q));
   const output = lines.join("\n") || "—";
@@ -338,6 +367,7 @@ async function refresh() {
     if (!busy) render(s.metrics);
     if (!paused) {
       logs = s.logs;
+      requests = s.metrics ? s.metrics.requests : [];
       logView();
     }
   } catch (e) {
@@ -384,6 +414,110 @@ for (const mode of ["proxy", "tun"])
     if (selected) edit(mode);
     else run("new");
   };
+const categoryCache = new Map();
+function resetCategories() {
+  categoryCache.clear();
+  for (const picker of $("rules").querySelectorAll(".categories")) picker.open = false;
+}
+$("assets").oninput = $("xray").oninput = resetCategories;
+
+function setupCategories(row, kind, values) {
+  const picker = row.querySelector(".categories");
+  const search = picker.querySelector("input");
+  const list = picker.querySelector(".categoryList");
+  let categories = [];
+  function render() {
+    const query = search.value.trim().toLowerCase();
+    const selected = new Set(values.value.toLowerCase().split(/[\s,،]+/));
+    const items = document.createDocumentFragment();
+    for (const name of categories) {
+      if (!name.includes(query)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = name;
+      button.setAttribute("aria-pressed", String(selected.has(name)));
+      items.append(button);
+    }
+    list.replaceChildren(items.childElementCount ? items : tr("noCategories"));
+  }
+  list.onclick = event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const name = button.textContent;
+    const items = values.value.split(/[\s,،]+/).filter(Boolean);
+    const add = button.getAttribute("aria-pressed") !== "true";
+    values.value = (add ? [...items, name] : items.filter(v => v.toLowerCase() !== name)).join("\n");
+    button.setAttribute("aria-pressed", String(add));
+  };
+  search.oninput = render;
+  values.oninput = () => { if (picker.open) render(); };
+  search.onkeydown = event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      list.querySelector("button")?.click();
+    }
+  };
+  picker.ontoggle = async () => {
+    if (!picker.open) return;
+    search.value = "";
+    search.placeholder = tr("searchCategory");
+    search.disabled = true;
+    list.textContent = tr("loadingCategories");
+    const source = { kind: kind.value, assets: $("assets").value.trim(), xray: $("xray").value.trim() };
+    const key = JSON.stringify(source);
+    if (!categoryCache.has(key)) categoryCache.set(key, command("categories", source));
+    const pending = categoryCache.get(key);
+    try {
+      const names = await pending;
+      if (!picker.open || categoryCache.get(key) !== pending || kind.value !== source.kind) return;
+      categories = names;
+      render();
+      search.disabled = false;
+      search.focus();
+    } catch (error) {
+      if (categoryCache.get(key) !== pending) return;
+      categoryCache.delete(key);
+      list.textContent = String(error);
+    }
+  };
+  return picker;
+}
+
+function addRule(rule = { kind: "domain", action: "direct", values: [] }) {
+  const row = $("ruleTemplate").content.firstElementChild.cloneNode(true);
+  const [kind, action] = row.querySelectorAll("select");
+  const [up, down, remove] = row.querySelectorAll("button");
+  const values = row.querySelector("textarea");
+  for (const el of row.querySelectorAll("[data-text]"))
+    el.textContent = tr(el.dataset.text);
+  for (const el of row.querySelectorAll("[data-label]"))
+    el.setAttribute("aria-label", tr(el.dataset.label));
+  kind.value = rule.kind;
+  action.value = rule.action;
+  values.value = rule.values.join("\n");
+  const picker = setupCategories(row, kind, values);
+  kind.onchange = () => {
+    picker.open = false;
+    picker.hidden = !["geosite", "geoip"].includes(kind.value);
+    values.placeholder = {
+      domain: "example.com", geosite: "google", geoip: "ir", ip: "192.168.0.0/16",
+    }[kind.value];
+  };
+  kind.onchange();
+  action.onchange = syncMode;
+  up.onclick = () => row.previousElementSibling?.before(row);
+  down.onclick = () => row.nextElementSibling?.after(row);
+  remove.onclick = () => {
+    row.remove();
+    syncMode();
+  };
+  $("rules").append(row);
+}
+$("addRule").onclick = () => {
+  addRule();
+  syncMode();
+  $("rules").lastElementChild.querySelector("select").focus();
+};
 function edit(mode) {
   const c = selected.config;
   for (const id of ["xray", "vless", "backend", "socks"]) $(id).value = c[id];
@@ -396,6 +530,11 @@ function edit(mode) {
   $("mode").value = mode || c.mode || "proxy";
   $("engine").value = c.tun_engine || "sing-box";
   $("dns").value = c.dns || "";
+  $("assets").value = c.routing?.assets || "";
+  resetCategories();
+  $("rules").replaceChildren();
+  for (const rule of c.routing?.rules || []) addRule(rule);
+  showTab($("connectionTab"));
   $("singBox").value = c.sing_box || "";
   syncMode();
   $("settings").showModal();
@@ -476,6 +615,10 @@ async function run(action, data) {
         await command(result.resume);
       if (action !== "load" || !result.config.vless) edit();
     } else if (action === "browse" && result) $("xray").value = result;
+    else if (action === "browseAssets" && result) {
+      $("assets").value = result;
+      resetCategories();
+    }
     else if (action === "browseTun" && result) $("singBox").value = result;
     else if (action === "save") {
       selected.config = data;
@@ -491,6 +634,57 @@ async function run(action, data) {
     refresh();
   }
 }
+const settingsTabs = [$("connectionTab"), $("routeTab")];
+function showTab(active) {
+  for (const tab of settingsTabs) {
+    tab.setAttribute("aria-selected", String(tab === active));
+    tab.tabIndex = tab === active ? 0 : -1;
+    $(tab.getAttribute("aria-controls")).hidden = tab !== active;
+  }
+}
+for (const tab of settingsTabs) {
+  tab.onclick = () => showTab(tab);
+  tab.onkeydown = (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? settingsTabs[0] : event.key === "End"
+      ? settingsTabs[1] : settingsTabs.find(item => item !== tab);
+    showTab(next);
+    next.focus();
+  };
+}
+$("form").addEventListener("invalid", event => {
+  if ($("form").querySelector(":invalid") === event.target)
+    showTab($("routes").contains(event.target) ? $("routeTab") : $("connectionTab"));
+}, true);
+let geoPath, geoError;
+function geoStatus() {
+  const parts = [];
+  if (geoPath) {
+    $("assets").placeholder = geoPath;
+    parts.push(tr("geoReady"), geoPath.split(/[\\/]/).pop());
+  }
+  if ($("updateGeo").disabled) parts.push(tr("geoChecking"));
+  if (geoError) parts.push(tr("geoFailed"), geoError);
+  $("geoStatus").textContent = parts.join(" · ");
+}
+async function updateGeo() {
+  if ($("updateGeo").disabled) return;
+  $("updateGeo").disabled = true;
+  geoError = null;
+  geoStatus();
+  try {
+    const path = await command("updateGeo");
+    if (path !== geoPath) resetCategories();
+    geoPath = path;
+  } catch (error) {
+    geoError = String(error);
+  } finally {
+    $("updateGeo").disabled = false;
+    geoStatus();
+  }
+}
+$("updateGeo").onclick = updateGeo;
 $("form").onsubmit = (e) => {
   e.preventDefault();
   run("save", {
@@ -498,6 +692,14 @@ $("form").onsubmit = (e) => {
     vless: $("vless").value.trim(),
     backend: $("backend").value,
     dns: $("dns").value.trim() || null,
+    routing: {
+      assets: $("assets").value.trim() || null,
+      rules: Array.from($("rules").children, row => {
+        const [kind, action] = row.querySelectorAll("select");
+        const values = row.querySelector("textarea").value.trim().split(/[\s,،]+/).filter(Boolean);
+        return { kind: kind.value, action: action.value, values };
+      }),
+    },
     ipv4_only: selected.config.ipv4_only || false,
     socks: Number($("socks").value),
     mode: $("mode").value,
@@ -586,9 +788,19 @@ $("show").onclick = () => {
 };
 $("close").onclick = () => $("settings").close();
 $("edit").onclick = () => (selected ? edit() : run("new"));
-for (const id of ["open", "validate", "restart", "browse", "browseTun"])
+for (const id of ["open", "validate", "restart", "browse", "browseTun", "browseAssets"])
   $(id).onclick = () => run(id);
 $("toggle").onclick = () => run(running ? "stop" : "start");
+const logModes = $("logMode").querySelectorAll("button");
+for (const button of logModes) {
+  button.onclick = () => {
+    showRequests = button.dataset.text === "requests";
+    for (const mode of logModes)
+      mode.setAttribute("aria-pressed", String(mode === button));
+    $("logs").scrollTop = 0;
+    logView();
+  };
+}
 $("filter").oninput = logView;
 $("pause").onclick = () => {
   paused = !paused;
@@ -607,6 +819,8 @@ function applyLanguage(next) {
     button.textContent = fa ? "English" : "فارسی";
     button.lang = fa ? "en" : "fa";
   }
+  logView();
+  geoStatus();
   $("filter").placeholder = tr("search") + "…";
   $("xray").placeholder = tr("executable");
   $("show").textContent = tr($("vless").type === "text" ? "hide" : "show");
@@ -634,5 +848,9 @@ try {
 } catch {}
 applyLanguage(language);
 window.onresize = graph;
-run("load");
+run("load").then(() => {
+  geoPath = selected?.geo;
+  updateGeo();
+  setInterval(updateGeo, 24 * 60 * 60 * 1000);
+});
 setInterval(refresh, 1000);

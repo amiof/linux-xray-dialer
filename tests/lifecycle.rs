@@ -70,8 +70,36 @@ fn private_profile_and_supervision() {
         let started = run(&["start"], true);
         let status = run(&["status"], true);
         run(&["start"], false);
+        use std::io::{Read, Write};
+        let mut socks = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socks
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        socks.write_all(b"\x05\x01\x00").unwrap();
+        let mut auth = [0; 2];
+        socks.read_exact(&mut auth).unwrap();
+        assert_eq!(auth, [5, 0]);
+        socks
+            .write_all(b"\x05\x01\x00\x03\x0ctest.invalid\x01\xbb")
+            .unwrap();
+        let visible = (0..40).any(|_| {
+            let snapshot: serde_json::Value =
+                serde_json::from_str(&run(&["dashboard"], true)).unwrap();
+            if snapshot["requests"]
+                .to_string()
+                .contains("test.invalid:443")
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            false
+        });
+        drop(socks);
+        let private = !run(&["metrics"], true).contains("test.invalid");
         let restarted = run(&["restart"], true);
+        let cleared = !run(&["dashboard"], true).contains("test.invalid");
         run(&["stop"], true);
+        assert!(visible && private && cleared);
         assert!(
             started.contains("Running")
                 && status.contains("Control ready")
@@ -79,7 +107,7 @@ fn private_profile_and_supervision() {
         );
         assert_eq!(run(&["status"], true), "Stopped\n");
         let logs = run(&["logs"], true);
-        assert!(!logs.contains(&id));
+        assert!(!logs.contains(&id) && !logs.contains("test.invalid"));
     }
     fs::remove_dir_all(dir).unwrap();
 }

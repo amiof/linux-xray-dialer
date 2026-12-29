@@ -42,7 +42,7 @@ Use the English / فارسی button in the header or settings dialog to switch l
 
 The dashboard reopens the last selected file when available. Otherwise it opens config.json in the working directory if present, otherwise config.json in the per-user Native Dialer directory. You can open a different JSON file, choose Xray, edit the VLESS link, port and TLS backend, validate, start, stop and restart. Saving validates before replacing the selected file. Restart to apply changes to an active connection. Closing the window leaves the supervisor running.
 
-The connection panel shows the running server separately from the selected file. The graph samples forwarded WebSocket payload bytes each second, excluding TLS overhead, control frames and handshake data. Totals reset on restart. The log shows up to 120 recent lines from the last 32 KiB. Use `native-dialer metrics` for JSON counters. A supervisor started with an older CLI needs one restart for metrics.
+The connection panel shows the running server separately from the selected file. The graph samples forwarded WebSocket payload bytes each second, excluding TLS overhead, control frames and handshake data. Totals reset on restart. The log shows up to 120 recent lines from the last 32 KiB. Switch to Requests to see the last 120 Xray access entries for SOCKS and TUN, refreshed every second. These show connection destinations, not individual HTTP requests. The supervisor keeps them in memory until it stops. Restart an existing connection after upgrading. Use `native-dialer metrics` for JSON counters. A supervisor started with an older CLI needs one restart for metrics.
 
 When a connection is ready, the dashboard uses system curl through its local SOCKS proxy to query ipwho.is for the VPN exit country and displays the request time as latency. The service sees the VPN exit IP. Use **Check again** to repeat the measurement; it is an HTTPS request time, not ICMP ping. A working curl installation is required.
 
@@ -55,6 +55,29 @@ Downloads use system curl and tar, plus unzip on Linux. On Windows these tools m
 Use **Edit link** beside the VLESS field to change the server, port, UUID, WebSocket host, path or encryption. **Apply to link** updates the draft. Choose **Validate and save**, then restart an active connection.
 
 For sing-box TUN exits without IPv6 connectivity, set `"ipv4_only": true` to return only IPv4 addresses for intercepted DNS queries. With system DNS, sing-box rejects IPv6 connections so dual-stack clients can retry IPv4.
+
+### Routing
+
+Open Settings → Routing, add rules in priority order, save and restart the connection. Enter one value per line. Domain matches include subdomains. For GeoSite and GeoIP, open **Choose categories** to search and toggle multiple names from the installed files, or enter names without prefixes. For Iranian destinations, select GeoSite or GeoIP and enter `ir`.
+
+The desktop app checks [Chocolate4U releases](https://github.com/Chocolate4U/Iran-v2ray-rules/releases) on launch and every 24 hours while open. Use **Update now** in the Routing tab for a manual check. It verifies both SHA-256 digests before publishing the pair under `geodata/<version>` in the app configuration directory. The previous version is retained. Changes take effect on the next connection. Leave the custom folder blank for automatic selection. An explicit folder overrides managed releases. Before the first successful download Xray uses its own asset search path.
+
+The optional JSON field below shows the rule format. DNS interception takes precedence, then the first matching rule wins. Unmatched traffic uses the VPN. For direct TUN rules the app selects the default network interface before starting the tunnel. Reconnect after changing networks. Domain rules depend on a visible hostname, which may be unavailable for encrypted or IP-only traffic. IP and GeoIP rules can trigger DNS lookups through Xray or the system resolver before routing.
+
+```json
+{
+  "routing": {
+    "rules": [
+      {"kind":"domain","values":["blocked.example"],"action":"block"},
+      {"kind":"geosite","values":["google"],"action":"direct"},
+      {"kind":"geoip","values":["private"],"action":"direct"},
+      {"kind":"ip","values":["192.0.2.0/24"],"action":"vpn"}
+    ]
+  }
+}
+```
+
+### DNS
 
 The optional `dns` field accepts one IPv4 or IPv6 address. Leave it blank in Settings (omit it or use `null` in JSON) to keep the system resolver and omit Xray DNS settings. For a local DNSCrypt listener such as `127.0.2.1`, use the system setting or enter its loopback IP for local TUN resolution. Xray forwards intercepted DNS queries via VLESS. In Proxy mode, a custom resolver applies to port 53 queries sent through SOCKS. Ordinary SOCKS domain requests use the remote server's resolver. The initial VPN endpoint lookup uses system DNS before the tunnel starts.
 

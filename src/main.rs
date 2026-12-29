@@ -1,5 +1,6 @@
 mod config;
 mod dialer;
+mod geodata;
 mod manager;
 mod tls;
 use anyhow::{Context, Result, ensure};
@@ -79,9 +80,9 @@ async fn main() -> Result<()> {
         manager::serve(&dir, profile()?, true).await?;
     }
     match cmd.as_str() {
-        "metrics" => println!(
+        "metrics" | "dashboard" => println!(
             "{}",
-            manager::request(&dir, b'm')
+            manager::request(&dir, if cmd == "dashboard" { b'r' } else { b'm' })
                 .await?
                 .as_deref()
                 .unwrap_or("null")

@@ -1,7 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod categories;
 mod download;
 #[cfg(windows)]
 mod elevation;
+#[path = "../../src/geodata.rs"]
+mod geodata;
 #[cfg(target_os = "linux")]
 mod tun_access;
 use serde_json::{Value, json};
@@ -83,7 +86,7 @@ fn tail(path: PathBuf) -> String {
 async fn snapshot(app: tauri::State<'_, App>) -> Reply {
     let dir = app.dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let metrics = match cli("metrics", None) {
+        let metrics = match cli("dashboard", None).or_else(|_| cli("metrics", None)) {
             Ok(s) => serde_json::from_str::<Value>(&s).map_err(err)?,
             Err(e) => {
                 let legacy = cli("status", None)?;
@@ -228,6 +231,38 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
             write_json(&app.dir.join("last-file.json"), &json!(path))?;
             return Ok(installed);
         }
+        "categories" => {
+            let dir = app.dir.clone();
+            let data = data.ok_or("Missing category source")?;
+            return tauri::async_runtime::spawn_blocking(move || {
+                let name = match data["kind"].as_str() {
+                    Some("geoip") => "geoip.dat",
+                    Some("geosite") => "geosite.dat",
+                    _ => return Err("Unknown Geo type".into()),
+                };
+                let base = data["assets"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| geodata::installed(&dir).pop())
+                    .or_else(|| {
+                        Path::new(data["xray"].as_str()?)
+                            .parent()
+                            .map(Path::to_owned)
+                    })
+                    .filter(|p| p.is_absolute())
+                    .ok_or("Missing Geo directory")?;
+                Ok(json!(categories::read(&base.join(name))?))
+            })
+            .await
+            .map_err(err)?;
+        }
+        "updateGeo" => {
+            let dir = app.dir.clone();
+            return tauri::async_runtime::spawn_blocking(move || download::update_geo(&dir))
+                .await
+                .map_err(err)?;
+        }
         "download" => {
             let dir = app.dir.clone();
             let core = data
@@ -243,6 +278,14 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
             remember(&path, &core, &release["path"])?;
             write_json(&app.dir.join("last-file.json"), &json!(path))?;
             return Ok(release);
+        }
+        "browseAssets" => {
+            return Ok(json!(
+                rfd::AsyncFileDialog::new()
+                    .pick_folder()
+                    .await
+                    .map(|p| p.path().to_owned())
+            ));
         }
         "browse" => {
             return Ok(json!(
@@ -285,7 +328,7 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
             let resume = app.resume.lock().map_err(err)?.take();
             *app.selected.lock().map_err(err)? = path.clone();
             return Ok(
-                json!({"path":path,"config":config,"windows":cfg!(windows),"resume":resume}),
+                json!({"path":path,"config":config,"windows":cfg!(windows),"resume":resume,"geo":geodata::installed(&app.dir).pop()}),
             );
         }
         "save" => {

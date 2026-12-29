@@ -99,10 +99,14 @@ pub async fn prepare(
         if cfg!(windows) && p.dns.is_some() {
             settings["dns"] = json!([p.dns]);
         }
+        let mut inbound = json!({"protocol":"tun","tag":"native-tun","settings":settings});
+        if let Some(sniffing) = generated["inbounds"][0].get("sniffing") {
+            inbound["sniffing"] = sniffing.clone();
+        }
         generated["inbounds"]
             .as_array_mut()
             .context("missing inbounds")?
-            .push(json!({"protocol":"tun","tag":"native-tun","settings":settings}));
+            .push(inbound);
         return Ok(None);
     }
     let version = timeout(

@@ -1,5 +1,8 @@
+#[path = "config_routing.rs"]
+mod routing;
 use crate::tls;
 use anyhow::{Result, ensure};
+use routing::Routing;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -12,6 +15,8 @@ pub enum Mode {
 
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Profile {
+    #[serde(default)]
+    pub routing: Routing,
     pub backend: tls::Backend,
     pub address: String,
     pub host: String,
@@ -86,7 +91,7 @@ impl Profile {
                 && uuid::Uuid::parse_str(&self.id).is_ok(),
             "invalid profile"
         );
-        Ok(())
+        self.validate_routes()
     }
 }
 
@@ -166,6 +171,7 @@ pub fn configure(path: &Path, link: Option<String>) -> Result<()> {
         mode: Mode::Proxy,
         tun_engine: TunEngine::SingBox,
         sing_box: None,
+        routing: Routing::default(),
         dns: None,
         ipv4_only: false,
         socks: env::var("DIALER_SOCKS").unwrap_or("10808".into()).parse()?,
@@ -202,7 +208,7 @@ impl Profile {
             format!("{}?ed={}", self.path, self.early)
         };
         let mut config = json!({
-            "log": {"loglevel": "none"},
+            "log": {"loglevel": "error", "error": "none", "access": ""},
             "inbounds": [{
                 "tag":"local-socks", "listen": "127.0.0.1", "port": self.socks, "protocol": "socks",
                 "settings": {
@@ -243,6 +249,7 @@ impl Profile {
                     .remove("streamSettings");
             }
         }
+        self.apply_routes(&mut config);
         config
     }
     pub fn interface(&self) -> &'static str {
@@ -317,6 +324,8 @@ struct FileConfig {
     socks: u16,
     #[serde(default, rename = "password")]
     _legacy_password: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    routing: Routing,
     backend: tls::Backend,
 }
 
@@ -333,6 +342,7 @@ pub fn from_file(data: &[u8]) -> Result<Profile> {
         mode: cfg.mode,
         tun_engine: cfg.tun_engine,
         sing_box: cfg.sing_box,
+        routing: cfg.routing,
         address: String::new(),
         host: String::new(),
         sni: None,

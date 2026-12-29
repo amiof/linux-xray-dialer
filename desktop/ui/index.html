@@ -106,7 +106,10 @@
             stroke-linejoin="round"
           >
             <path d="M4 6l6 6-6 6m9 0h7" /></svg
-          ><span data-text="events"></span
+          ><span class="switch" id="logMode">
+            <button aria-pressed="true" data-text="events"></button>
+            <button aria-pressed="false" data-text="requests"></button>
+          </span
           ><small><span data-text="order"></span></small
           ><input type="search" id="filter" data-label="search" /><button
             id="pause"
@@ -164,6 +167,11 @@
           ><button type="button" class="language">English</button
           ><button type="button" id="close" data-label="close">×</button>
         </h2>
+        <div class="switch" role="tablist" id="settingsTabs" data-label="settings">
+          <button type="button" role="tab" id="connectionTab" aria-controls="connectionPanel" aria-selected="true" data-text="connectionTab"></button>
+          <button type="button" role="tab" id="routeTab" aria-controls="routes" aria-selected="false" tabindex="-1" data-text="routeTitle"></button>
+        </div>
+        <div id="connectionPanel" role="tabpanel" aria-labelledby="connectionTab">
         <label for="xray"><span data-text="path"></span></label>
         <div class="row">
           <input id="xray" required dir="ltr" /><button
@@ -254,6 +262,48 @@
             ></button>
           </div>
         </div>
+        </div>
+        <div id="routes" role="tabpanel" aria-labelledby="routeTab" hidden>
+          <div class="row">
+            <strong dir="ltr">Chocolate4U · GeoIP + GeoSite</strong>
+            <button type="button" id="updateGeo" data-text="updateGeo"></button>
+          </div>
+          <small id="geoStatus" role="status"></small>
+          <small data-text="routeHint"></small>
+          <div id="rules"></div>
+          <button type="button" id="addRule" data-text="addRule"></button>
+          <label for="assets" data-text="assets"></label>
+          <div class="row">
+            <input id="assets" dir="ltr" placeholder="Chocolate4U" />
+            <button type="button" id="browseAssets" data-text="browse"></button>
+          </div>
+        </div>
+        <template id="ruleTemplate">
+          <div class="rule">
+            <div class="row">
+              <select data-label="matchKind">
+                <option value="domain" data-text="domains"></option>
+                <option value="geosite">GeoSite</option>
+                <option value="geoip">GeoIP</option>
+                <option value="ip">IP / CIDR</option>
+              </select>
+              <select data-label="routeAction">
+                <option value="direct" data-text="direct"></option>
+                <option value="block" data-text="block"></option>
+                <option value="vpn" data-text="viaProxy"></option>
+              </select>
+              <button type="button" data-label="moveUp">↑</button>
+              <button type="button" data-label="moveDown">↓</button>
+              <button type="button" data-label="removeRule">×</button>
+            </div>
+            <details class="categories" hidden>
+              <summary data-text="chooseCategory"></summary>
+              <input type="search" dir="ltr" data-label="searchCategory" autocomplete="off" />
+              <div class="categoryList" dir="ltr"></div>
+            </details>
+            <textarea required rows="2" dir="ltr" spellcheck="false" data-label="targets"></textarea>
+          </div>
+        </template>
         <div id="progress" role="status"></div>
         <div id="problem" role="alert"></div>
         <button class="primary" id="save">

@@ -57,6 +57,78 @@ fn fetch(url: &str, dest: &Path, max: &str) -> Result<(), String> {
     }
     Ok(())
 }
+fn download_asset(
+    release: &Value,
+    repo: &str,
+    tag: &str,
+    name: &str,
+    folder: &Path,
+) -> Result<std::path::PathBuf, String> {
+    let asset = release["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"] == name))
+        .ok_or_else(|| format!("Release does not contain {name}"))?;
+    let digest = asset["digest"].as_str().ok_or("Missing SHA-256")?;
+    let archive = folder.join(name);
+    fetch(
+        &format!("https://github.com/{repo}/releases/download/{tag}/{name}"),
+        &archive,
+        "134217728",
+    )?;
+    let mut hash = Sha256::new();
+    io::copy(&mut fs::File::open(&archive).map_err(err)?, &mut hash).map_err(err)?;
+    if format!("sha256:{:x}", hash.finalize()) != digest {
+        return Err("SHA-256 mismatch".into());
+    }
+    Ok(archive)
+}
+
+pub fn update_geo(dir: &Path) -> Reply {
+    use crate::geodata;
+    let root = dir.join("geodata");
+    fs::create_dir_all(&root).map_err(err)?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("update.lock"))
+        .map_err(err)?;
+    lock.try_lock()
+        .map_err(|_| "Geo update already in progress")?;
+    let tmp = tempfile::tempdir_in(&root).map_err(err)?;
+    let repo = "Chocolate4U/Iran-v2ray-rules";
+    let meta = tmp.path().join("release.json");
+    fetch(
+        &format!("https://api.github.com/repos/{repo}/releases/latest"),
+        &meta,
+        "4194304",
+    )?;
+    let release: Value = serde_json::from_slice(&fs::read(&meta).map_err(err)?).map_err(err)?;
+    let tag = release["tag_name"].as_str().ok_or("Missing Geo version")?;
+    if tag.len() != 12 || !tag.bytes().all(|c| c.is_ascii_digit()) {
+        return Err("Invalid Geo release version".into());
+    }
+    let dest = root.join(tag);
+    let mut versions = geodata::installed(dir);
+    if let Some(current) = versions.last().filter(|path| **path >= dest) {
+        return Ok(json!(current));
+    }
+    for name in geodata::FILES {
+        download_asset(&release, repo, tag, name, tmp.path())?;
+    }
+    fs::remove_file(meta).map_err(err)?;
+    // Publish both verified files together and retain the previous release.
+    fs::rename(tmp.path(), &dest).map_err(err)?;
+    versions.pop();
+    for old in versions {
+        for name in geodata::FILES {
+            let _ = fs::remove_file(old.join(name));
+        }
+        let _ = fs::remove_dir(old);
+    }
+    Ok(json!(dest))
+}
+
 pub fn install(dir: &Path, core: &str) -> Reply {
     if !cfg!(target_arch = "x86_64") {
         return Err("Only x64 downloads are supported".into());
@@ -97,27 +169,17 @@ pub fn install(dir: &Path, core: &str) -> Reply {
             format!("{base}/{exe}"),
         )
     };
-    let asset = release["assets"]
-        .as_array()
-        .and_then(|a| a.iter().find(|x| x["name"] == name))
-        .ok_or_else(|| format!("Release does not contain {name}"))?;
-    let digest = asset["digest"].as_str().ok_or("Missing SHA-256")?;
-    let archive = tmp.path().join(&name);
-    fetch(
-        &format!("https://github.com/{repo}/releases/download/{tag}/{name}"),
-        &archive,
-        "134217728",
-    )?;
-    let mut hash = Sha256::new();
-    io::copy(&mut fs::File::open(&archive).map_err(err)?, &mut hash).map_err(err)?;
-    if format!("sha256:{:x}", hash.finalize()) != digest {
-        return Err("SHA-256 mismatch".into());
-    }
+    let archive = download_asset(&release, repo, tag, &name, tmp.path())?;
     let folder = dir.join("cores").join(core).join(tag);
     fs::create_dir_all(&folder).map_err(err)?;
     #[cfg(windows)]
     if core == "xray" {
         extract(dir, &archive, "wintun.dll", &folder.join("wintun.dll"))?;
+    }
+    if core == "xray" {
+        for name in ["geoip.dat", "geosite.dat"] {
+            extract(dir, &archive, name, &folder.join(name))?;
+        }
     }
     let path = folder.join(exe);
     extract(dir, &archive, &member, &path)?;
@@ -125,7 +187,7 @@ pub fn install(dir: &Path, core: &str) -> Reply {
 }
 fn extract(dir: &Path, archive: &Path, member: &str, path: &Path) -> Result<(), String> {
     let mut output = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-    let mut cmd = if cfg!(unix) && member == "xray" {
+    let mut cmd = if cfg!(unix) && archive.extension().is_some_and(|ext| ext == "zip") {
         let mut c = tool("unzip");
         c.arg("-p");
         c
