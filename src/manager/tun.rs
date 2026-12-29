@@ -26,6 +26,15 @@ pub struct Tunnel {
     _job: std::os::windows::io::OwnedHandle,
 }
 
+#[cfg(unix)]
+pub fn dns_service(p: &Profile) -> &'static str {
+    if p.interface() == "ndsys0" {
+        "native-dialer-system-dns.service"
+    } else {
+        "native-dialer-dns.service"
+    }
+}
+
 pub async fn prepare(
     p: &mut Profile,
     dir: &Path,
@@ -36,7 +45,14 @@ pub async fn prepare(
         return Ok(None);
     }
     #[cfg(unix)]
-    let _ = check;
+    if !check {
+        ensure!(
+            Path::new("/etc/systemd/system")
+                .join(dns_service(p))
+                .is_file(),
+            "Install Linux TUN DNS protection in Settings first"
+        );
+    }
     let native = p.tun_engine == TunEngine::Xray;
     let exe = if native {
         p.xray.clone()
@@ -70,17 +86,18 @@ pub async fn prepare(
     .context("Cannot resolve VLESS endpoint")?
     .ip();
     p.address = endpoint.to_string();
+    generated["outbounds"][0]["settings"]["address"] = json!(endpoint);
     if native {
         #[cfg(windows)]
         ensure!(
             exe.with_file_name("wintun.dll").is_file(),
             "Place wintun.dll beside xray.exe or download Xray again"
         );
-        let mut settings = json!({"name":"ndtun0","mtu":1500,
+        let mut settings = json!({"name":p.interface(),"mtu":1500,
             "gateway":["172.29.254.1/30","fdfe:dcba:9876::1/126"],
             "autoSystemRoutingTable":routes(endpoint)});
-        if cfg!(windows) {
-            settings["dns"] = json!(["1.1.1.1", "2606:4700:4700::1111"]);
+        if cfg!(windows) && p.dns.is_some() {
+            settings["dns"] = json!([p.dns]);
         }
         generated["inbounds"]
             .as_array_mut()
@@ -100,19 +117,41 @@ pub async fn prepare(
         .context("Expected sing-box 1.x")?;
     ensure!(minor >= 11, "Use sing-box 1.11 or newer");
     let bypass = format!("{endpoint}/{}", if endpoint.is_ipv4() { 32 } else { 128 });
-    let dns = if minor == 11 {
-        json!({"address":"tcp://1.1.1.1","detour":"proxy"})
-    } else {
-        json!({"type":"tcp","server":"1.1.1.1","detour":"proxy"})
-    };
-    let cfg = json!({
+    let mut cfg = json!({
     "log":{"level":"info","timestamp":false},
-    "dns":{"servers":[dns]},
-    "inbounds":[{"type":"tun","interface_name":"ndtun0","address":["172.29.254.1/30","fdfe:dcba:9876::1/126"],
+    "inbounds":[{"type":"tun","interface_name":p.interface(),"address":["172.29.254.1/30","fdfe:dcba:9876::1/126"],
     "auto_route":true,"strict_route":true,"stack":"gvisor","route_exclude_address":[bypass]}],
     "outbounds":[{"type":"socks","tag":"proxy","server":"127.0.0.1","server_port":p.socks,"version":"5"}],
-    "route":{"rules":[{"port":53,"action":"hijack-dns"}],"final":"proxy"}
+    "route":{"final":"proxy"}
     });
+    if let Some(ip) = p.dns {
+        let mut server = if minor == 11 {
+            json!({"address":format!("tcp://{}",std::net::SocketAddr::new(ip,53))})
+        } else {
+            json!({"type":"tcp","server":ip})
+        };
+        if !ip.is_loopback() {
+            server["detour"] = json!("proxy");
+        } else if minor == 11 {
+            cfg["outbounds"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"direct","tag":"local"}));
+            server["detour"] = json!("local");
+        }
+        cfg["dns"] = json!({"servers":[server]});
+        cfg["route"]["rules"] = json!([{"port":53,"action":"hijack-dns"}]);
+        if p.ipv4_only {
+            cfg["dns"]["strategy"] = json!("ipv4_only");
+        }
+    }
+    if p.ipv4_only && p.dns.is_none() {
+        // System DNS can return AAAA records. Reject IPv6 promptly so clients retry IPv4.
+        cfg["route"]["rules"] = json!([{"ip_version":6,"action":"reject"}]);
+    }
+    if minor >= 14 && (cfg!(target_os = "linux") || p.dns.is_none()) {
+        cfg["inbounds"][0]["dns_mode"] = json!("disabled");
+    }
     let path = dir.join(format!("tun-{}.json", uuid::Uuid::new_v4()));
     let out = config::private(&path)?;
     let file = Remove(path);

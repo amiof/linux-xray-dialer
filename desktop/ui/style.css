@@ -138,7 +138,7 @@ dd {
 }
 .grid {
   display: grid;
-  grid-template-columns: minmax(265px, 34%) minmax(0, 1fr);
+  grid-template-columns: minmax(310px, 36%) minmax(0, 1fr);
   gap: 14px;
 }
 h2 {
@@ -207,7 +207,7 @@ select {
   background: #040c2090;
 }
 pre {
-  height: clamp(110px, 17vh, 260px);
+  min-height: 0;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -451,31 +451,57 @@ input::placeholder {
   }
 }
 
-@media (max-height: 880px) {
-  main {
-    gap: 12px;
-    margin-block: 12px;
-  }
-  header {
-    padding-block: 10px;
-  }
-  .bar,
-  .events {
-    padding-block: 12px;
-  }
-  .routing {
-    padding-block: 6px;
-  }
-  .rates {
-    margin-block: 10px;
-  }
-  dl {
-    gap: 5px;
-  }
-  pre {
-    height: clamp(86px, calc(100vh - 706px), 154px);
-  }
-  .events h2 {
-    padding-bottom: 8px;
-  }
+
+body {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+main {
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr) minmax(100px, 0.38fr);
+}
+#error { grid-row: 1; }
+.routing { grid-row: 2; }
+.bar { grid-row: 3; }
+.grid { grid-row: 4; min-height: 0; }
+.events { grid-row: 5; }
+.events, .traffic {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.events pre, canvas {
+  flex: 1;
+  min-height: 0;
+  height: 0;
+}
+.connection { overflow: auto; }
+.quality {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.quality output {
+  display: block;
+  color: var(--mint);
+  font-weight: bold;
+  font-variant-numeric: tabular-nums;
+}
+#probe { font-size: 13px; padding: 5px 9px; }
+@media (max-height: 940px) {
+  main { gap: 8px; margin-block: 6px; }
+  header, .bar, .events { padding-block: 6px; }
+  .routing { padding-block: 3px; }
+  .connection, .traffic { padding: 9px 14px; }
+  h3 { padding-block: 3px; }
+  dl { gap: 2px 8px; padding-top: 5px; }
+  .rates { margin-block: 8px; }
+  .events h2 { padding-bottom: 5px; }
+  header button, main button, #filter { padding-block: 4px; }
 }

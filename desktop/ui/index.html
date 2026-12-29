@@ -58,6 +58,11 @@
             ><span data-text="connection"></span>
           </h2>
           <h3 id="host" dir="ltr">—</h3>
+          <div class="quality" aria-live="polite">
+            <div><small data-text="exitCountry"></small><output id="country" dir="ltr">—</output></div>
+            <div><small data-text="latency"></small><output id="latency" dir="auto">—</output></div>
+            <button id="probe" type="button" disabled data-text="probeAgain"></button>
+          </div>
           <dl id="facts"></dl>
           <p id="legacy"></p>
         </section>
@@ -112,6 +117,34 @@
         <pre id="logs" dir="ltr"></pre>
       </section>
     </main>
+    <dialog id="linkDialog" aria-labelledby="linkTitle">
+      <form id="linkForm" autocomplete="off">
+        <h2 id="linkTitle" data-text="editLink"></h2>
+        <div class="row">
+          <label><span data-text="server"></span><input id="address" dir="ltr" required pattern="[A-Za-z0-9.\-]+" /></label>
+          <label><span data-text="serverPort"></span><input id="serverPort" dir="ltr" type="number" min="1" max="65535" required /></label>
+        </div>
+        <label>UUID<input id="uuid" dir="ltr" required pattern="[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|[a-fA-F0-9]{32}" /></label>
+        <label>WebSocket Host<input id="wsHost" dir="ltr" pattern="[A-Za-z0-9.\-]+" /></label>
+        <label>WebSocket Path<input id="wsPath" dir="ltr" required pattern="/.*" /></label>
+        <div class="row">
+          <label>SNI<input id="sni" dir="ltr" pattern="[A-Za-z0-9.\-]+" /></label>
+          <label>Network<input id="network" dir="ltr" required /></label>
+          <label>Security<input id="security" dir="ltr" required /></label>
+        </div>
+        <label class="row"><input type="checkbox" id="useSni" style="width:auto;flex:none" /><span data-text="useSni"></span></label>
+        <label>ALPN<input id="alpn" dir="ltr" placeholder="http/1.1" /></label>
+        <label>ECH Config List<input id="echConfigList" dir="ltr" /></label>
+        <label>Fingerprint<input id="fp" dir="ltr" /></label>
+        <div id="extraFields"></div>
+        <p data-text="tlsNote"></p>
+        <label>Encryption<input id="encryption" dir="ltr" required /></label>
+        <div class="row">
+          <button class="primary" data-text="applyLink"></button>
+          <button type="button" id="cancelLink" data-text="close"></button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="settings">
       <form id="form">
         <h2>
@@ -156,7 +189,12 @@
           /><button type="button" id="show">
             <span data-text="show"></span>
           </button>
+          <button type="button" id="editLink" data-text="editLink"></button>
         </div>
+        <button id="installDns" type="button" data-text="installDns" hidden></button>
+        <label><span data-text="dns"></span>
+          <input id="dns" dir="ltr" />
+        </label>
         <p><span data-text="tlsNote"></span></p>
         <div class="row">
           <label

@@ -126,7 +126,7 @@ async fn session(
         let req = request(m, &p.url())?;
         let tcp = TcpStream::connect((p.address.as_str(), p.port)).await?;
         tcp.set_nodelay(true)?;
-        let stream = c.connect(&p.host, tcp).await?;
+        let stream = c.connect(p.tls_name(), tcp).await?;
         Ok::<_, anyhow::Error>(client_async_with_config(req, stream, limits()).await?.0)
     };
     let Ok(Ok(mut remote)) = timeout(WAIT, open).await else {

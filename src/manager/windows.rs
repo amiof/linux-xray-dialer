@@ -1,3 +1,4 @@
+pub mod dns;
 use std::{
     fs, io,
     mem::size_of,

@@ -15,12 +15,18 @@ pub struct Profile {
     pub backend: tls::Backend,
     pub address: String,
     pub host: String,
+    #[serde(default)]
+    pub sni: Option<String>,
     pub port: u16,
     pub path: String,
     pub id: String,
     pub encryption: String,
     pub early: u16,
     pub xray: PathBuf,
+    #[serde(default)]
+    pub dns: Option<std::net::IpAddr>,
+    #[serde(default)]
+    pub ipv4_only: bool,
     pub socks: u16,
     #[serde(default)]
     pub mode: Mode,
@@ -38,6 +44,9 @@ pub enum TunEngine {
     Xray,
 }
 impl Profile {
+    pub fn tls_name(&self) -> &str {
+        self.sni.as_deref().unwrap_or(&self.host)
+    }
     pub fn url(&self) -> String {
         let port = if self.port == 443 {
             String::new()
@@ -52,7 +61,7 @@ impl Profile {
             matches!(self.backend, tls::Backend::Rustls),
             "use rustls on Windows"
         );
-        for s in [&self.address, &self.host] {
+        for s in [self.address.as_str(), self.host.as_str(), self.tls_name()] {
             ensure!(
                 !s.is_empty()
                     && s.len() <= 253
@@ -147,6 +156,7 @@ pub fn configure(path: &Path, link: Option<String>) -> Result<()> {
         },
         address: String::new(),
         host: String::new(),
+        sni: None,
         port: 443,
         path: String::new(),
         id: String::new(),
@@ -156,6 +166,8 @@ pub fn configure(path: &Path, link: Option<String>) -> Result<()> {
         mode: Mode::Proxy,
         tun_engine: TunEngine::SingBox,
         sing_box: None,
+        dns: None,
+        ipv4_only: false,
         socks: env::var("DIALER_SOCKS").unwrap_or("10808".into()).parse()?,
     };
     if let Some(file) = link {
@@ -189,27 +201,56 @@ impl Profile {
         } else {
             format!("{}?ed={}", self.path, self.early)
         };
-        json!({
+        let mut config = json!({
             "log": {"loglevel": "none"},
             "inbounds": [{
-                "listen": "127.0.0.1", "port": self.socks, "protocol": "socks",
+                "tag":"local-socks", "listen": "127.0.0.1", "port": self.socks, "protocol": "socks",
                 "settings": {
                     "auth": "noauth", "udp": self.mode == Mode::Tun
                 }
             }],
             "outbounds": [{
-                "protocol": "vless",
+                "tag":"vpn", "protocol": "vless",
                 "settings": {
                     "address": self.address, "port": self.port,
                     "id": self.id, "encryption": self.encryption
                 },
                 "streamSettings": {
                     "network": "ws", "security": "tls",
-                    "tlsSettings": {"serverName": self.host, "alpn": ["http/1.1"]},
+                    "tlsSettings": {"serverName": self.tls_name(), "alpn": ["http/1.1"]},
                     "wsSettings": {"host": self.host, "path": path}
                 }
             }]
-        })
+        });
+        if let Some(ip) = self.dns.filter(|ip| {
+            !ip.is_loopback() || (self.mode == Mode::Tun && self.tun_engine == TunEngine::Xray)
+        }) {
+            let resolver = std::net::SocketAddr::new(ip, 53);
+            let scheme = if ip.is_loopback() { "tcp+local" } else { "tcp" };
+            config["dns"] = json!({"servers":[format!("{scheme}://{resolver}")]});
+            config["routing"] = json!({"rules":[
+                {"type":"field","inboundTag":["local-socks","native-tun"],"port":53,"outboundTag":"dns-out"}
+            ]});
+            config["outbounds"].as_array_mut().unwrap().push(json!({
+                "tag":"dns-out","protocol":"dns",
+                "settings":{"network":"tcp","address":ip,"port":53},
+                "streamSettings":{"sockopt":{"dialerProxy":"vpn"}}
+            }));
+            if ip.is_loopback() {
+                config["outbounds"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("streamSettings");
+            }
+        }
+        config
+    }
+    pub fn interface(&self) -> &'static str {
+        if cfg!(target_os = "linux") && self.dns.is_none() {
+            "ndsys0"
+        } else {
+            "ndtun0"
+        }
     }
 }
 
@@ -227,11 +268,17 @@ fn apply_link(p: &mut Profile, input: &str) -> Result<()> {
         q.get("flow").is_none_or(|v| v.is_empty()),
         "unsupported flow"
     );
+    if q.get("useSni").is_some_and(|v| v == "1") {
+        p.sni = q
+            .get("sni")
+            .filter(|v| !v.is_empty())
+            .map(|v| v.to_string());
+    }
     p.id = u.username().into();
     p.port = u.port().unwrap_or(443);
     p.host = q
         .get("host")
-        .or(q.get("sni"))
+        .or(q.get("sni").filter(|v| !v.is_empty()))
         .map(|x| x.to_string())
         .unwrap_or_else(|| u.host_str().unwrap_or_default().into());
     p.address = u.host_str().context("missing server address")?.to_owned();
@@ -240,7 +287,7 @@ fn apply_link(p: &mut Profile, input: &str) -> Result<()> {
         p.encryption = e.to_string();
     }
     eprintln!(
-        "Browser mode connects to the link address and verifies the WS hostname using system trust. Separate SNI, pin, ECH, fingerprint and masks are not applied."
+        "Browser mode connects to the link address and verifies SNI or the WS hostname using system trust. Pin, ECH, fingerprint and masks are not applied."
     );
     Ok(())
 }
@@ -263,6 +310,9 @@ struct FileConfig {
     #[serde(default)]
     sing_box: Option<PathBuf>,
     xray: PathBuf,
+    dns: Option<std::net::IpAddr>,
+    #[serde(default)]
+    ipv4_only: bool,
     vless: String,
     socks: u16,
     #[serde(default, rename = "password")]
@@ -277,12 +327,15 @@ pub fn from_file(data: &[u8]) -> Result<Profile> {
     let mut p = Profile {
         xray: cfg.xray,
         backend: cfg.backend,
+        dns: cfg.dns,
+        ipv4_only: cfg.ipv4_only,
         socks: cfg.socks,
         mode: cfg.mode,
         tun_engine: cfg.tun_engine,
         sing_box: cfg.sing_box,
         address: String::new(),
         host: String::new(),
+        sni: None,
         port: 443,
         path: String::new(),
         id: String::new(),
@@ -292,4 +345,43 @@ pub fn from_file(data: &[u8]) -> Result<Profile> {
     apply_link(&mut p, &cfg.vless)?;
     finish(&mut p)?;
     Ok(p)
+}
+
+#[test]
+fn tunnel_dns_uses_default_or_selected_resolver() {
+    let mut file: serde_json::Value =
+        serde_json::from_str(include_str!("../config.example.json")).unwrap();
+    file["xray"] = json!(std::env::current_exe().unwrap());
+    file["mode"] = json!("tun");
+    file.as_object_mut().unwrap().remove("dns");
+    let load = |v: &serde_json::Value| from_file(&serde_json::to_vec(v).unwrap());
+    assert!(load(&file).unwrap().generated().get("dns").is_none());
+    file["dns"] = json!("127.0.2.1");
+    assert!(load(&file).unwrap().generated().get("dns").is_none());
+    file["dns"] = json!("9.9.9.9");
+    let config = load(&file).unwrap().generated();
+    assert_eq!(config["dns"]["servers"][0], "tcp://9.9.9.9:53");
+    assert_eq!(
+        config["outbounds"][1]["streamSettings"]["sockopt"]["dialerProxy"],
+        "vpn"
+    );
+    file["dns"] = json!("invalid");
+    assert!(load(&file).is_err());
+}
+
+#[test]
+fn separate_sni_preserves_websocket_host() {
+    let mut file: serde_json::Value =
+        serde_json::from_str(include_str!("../config.example.json")).unwrap();
+    file["xray"] = json!(std::env::current_exe().unwrap());
+    file["vless"] = json!(format!(
+        "{}&host=ws.example&sni=tls.example",
+        file["vless"].as_str().unwrap()
+    ));
+    let p = from_file(&serde_json::to_vec(&file).unwrap()).unwrap();
+    assert_eq!(p.tls_name(), "ws.example");
+    file["vless"] = json!(format!("{}&useSni=1", file["vless"].as_str().unwrap()));
+    let p = from_file(&serde_json::to_vec(&file).unwrap()).unwrap();
+    assert_eq!(p.tls_name(), "tls.example");
+    assert_eq!(p.url(), "wss://ws.example/ws");
 }

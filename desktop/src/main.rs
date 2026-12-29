@@ -32,6 +32,29 @@ fn cli(action: &str, file: Option<&Path>) -> Result<String, String> {
     if let Some(path) = file {
         cmd.arg("--config").arg(path);
     }
+    #[cfg(windows)]
+    let o = if matches!(action, "start" | "restart") {
+        // A background supervisor can keep inherited pipes open after the CLI exits.
+        use std::process::{Output, Stdio};
+        let mut errors = tempfile::tempfile().map_err(err)?;
+        let status = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(errors.try_clone().map_err(err)?)
+            .status()
+            .map_err(err)?;
+        errors.rewind().map_err(err)?;
+        let mut stderr = Vec::new();
+        errors.take(65536).read_to_end(&mut stderr).map_err(err)?;
+        Output {
+            status,
+            stdout: Vec::new(),
+            stderr,
+        }
+    } else {
+        cmd.output().map_err(err)?
+    };
+    #[cfg(not(windows))]
     let o = cmd.output().map_err(err)?;
     if !o.status.success() {
         return Err(String::from_utf8_lossy(&o.stderr)
@@ -75,6 +98,62 @@ async fn snapshot(app: tauri::State<'_, App>) -> Reply {
     .await
     .map_err(err)?
 }
+#[tauri::command]
+async fn connection_probe() -> Reply {
+    tauri::async_runtime::spawn_blocking(|| {
+        let metrics: Value = serde_json::from_str(&cli("metrics", None)?).map_err(err)?;
+        if metrics["state"] != "ready" {
+            return Err("Connection is not ready".into());
+        }
+        let port = metrics["connection"]["socks"]
+            .as_u64()
+            .filter(|p| (1..=65535).contains(p))
+            .ok_or("Missing SOCKS port")?;
+        let output = download::tool("curl")
+            .args([
+                "-q",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "10",
+                "--max-filesize",
+                "16384",
+                "--noproxy",
+                "",
+                "--proxy",
+                &format!("socks5h://127.0.0.1:{port}"),
+                "--write-out",
+                "\n%{time_total}",
+                "https://ipwho.is/?fields=success,country_code",
+            ])
+            .output()
+            .map_err(err)?;
+        if !output.status.success() {
+            return Err("Connection check failed".into());
+        }
+        parse_probe(&output.stdout)
+    })
+    .await
+    .map_err(err)?
+}
+fn parse_probe(output: &[u8]) -> Reply {
+    let text = std::str::from_utf8(output).map_err(err)?;
+    let (body, time) = text.rsplit_once('\n').ok_or("Invalid check response")?;
+    let response: Value = serde_json::from_str(body).map_err(err)?;
+    let country = response["country_code"]
+        .as_str()
+        .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
+        .ok_or("Country unavailable")?;
+    if response["success"] != true {
+        return Err("Country unavailable".into());
+    }
+    let seconds: f64 = time.trim().parse().map_err(err)?;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err("Invalid response time".into());
+    }
+    Ok(json!({"country": country, "ms": (seconds * 1000.0).round()}))
+}
 fn read_config(path: &Path) -> Reply {
     if path.symlink_metadata().map_err(err)?.len() >= 65536 {
         return Err("Config exceeds 64 KiB".into());
@@ -111,6 +190,29 @@ fn remember(path: &Path, core: &str, exe: &Value) -> Result<(), String> {
 async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>) -> Reply {
     let mut path = app.selected.lock().map_err(err)?.clone();
     match action.as_str() {
+        #[cfg(target_os = "linux")]
+        "installDns" => {
+            return tauri::async_runtime::spawn_blocking(|| {
+                let out = Command::new("/usr/bin/pkexec")
+                    .args([
+                        "--disable-internal-agent",
+                        "/bin/sh",
+                        "-c",
+                        include_str!("install-dns.sh"),
+                    ])
+                    .output()
+                    .map_err(err)?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "DNS setup requires nftables and systemd-resolved. {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+                Ok(Value::Null)
+            })
+            .await
+            .map_err(err)?;
+        }
         #[cfg(target_os = "linux")]
         "setupTun" => {
             let dir = app.dir.clone();
@@ -258,7 +360,11 @@ fn main() {
             selected: Mutex::new(selected),
             resume: Mutex::new(resume),
         })
-        .invoke_handler(tauri::generate_handler![snapshot, control])
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            control,
+            connection_probe
+        ])
         .run(tauri::generate_context!())
         .expect("Cannot open Native Dialer");
 }
@@ -266,6 +372,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn probe_response_validates_country_and_time() {
+        assert_eq!(
+            parse_probe(b"{\"success\":true,\"country_code\":\"DE\"}\n0.1234").unwrap(),
+            json!({"country":"DE","ms":123.0})
+        );
+        assert!(parse_probe(b"{\"success\":false,\"country_code\":\"DE\"}\n0.1").is_err());
+        assert!(parse_probe(b"{\"success\":true,\"country_code\":\"XX!\"}\n0.1").is_err());
+        assert!(parse_probe(b"{\"success\":true,\"country_code\":\"DE\"}\nNaN").is_err());
+    }
     #[test]
     fn downloaded_paths_survive_reopening_and_manual_changes() {
         let d = tempfile::tempdir().unwrap();

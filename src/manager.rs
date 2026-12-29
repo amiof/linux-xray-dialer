@@ -112,10 +112,11 @@ fn owns(pid: u32, port: u16) -> Result<bool> {
     }
 }
 #[cfg(unix)]
-fn native_tun_ready() -> Result<bool> {
-    Ok(fs::read_to_string("/proc/net/dev")?
-        .lines()
-        .any(|line| line.trim_start().starts_with("ndtun0:")))
+fn native_tun_ready(interface: &str) -> Result<bool> {
+    Ok(fs::read_to_string("/proc/net/dev")?.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(name, _)| name.trim() == interface)
+    }))
 }
 pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
     p.xray = config::resolve_xray(&p.xray)?;
@@ -171,7 +172,10 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
         let _probe = std::net::TcpListener::bind(("127.0.0.1", p.socks))
             .context("SOCKS port already in use")?;
         if p.mode == config::Mode::Tun && p.tun_engine == config::TunEngine::Xray {
-            ensure!(!native_tun_ready()?, "ndtun0 already exists");
+            ensure!(
+                !native_tun_ready(p.interface())?,
+                "TUN interface already exists"
+            );
         }
     }
     let mut child = command(&p, &file)
@@ -186,7 +190,7 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
             #[cfg(unix)]
             let ready = p.mode != config::Mode::Tun
                 || p.tun_engine != config::TunEngine::Xray
-                || native_tun_ready()?;
+                || native_tun_ready(p.interface())?;
             #[cfg(windows)]
             let ready = true;
             if ready && owns(pid, port)? && owns(pid, p.socks)? {
@@ -207,6 +211,8 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
     let (tx, mut rx) = tokio::sync::watch::channel(("starting", 0));
     let started = std::time::Instant::now();
     let connection = serde_json::json!({"mode":mode,"tun_engine":p.tun_engine,"pid":pid,"address":p.address,"host":p.host,"port":p.port,"socks":p.socks,"backend":p.backend,"xray":p.xray});
+    #[cfg(target_os = "linux")]
+    let dns_service = tun::dns_service(&p);
     let worker = dialer::run(port, p, tx);
     tokio::pin!(worker);
     tokio::select! {
@@ -218,6 +224,36 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
     let mut tunnel = match tunnel {
         Some(t) => Some(t.start().await?),
         None => None,
+    };
+    #[cfg(target_os = "linux")]
+    if mode == config::Mode::Tun {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if Command::new("/usr/bin/systemctl")
+                    .args(["is-active", "--quiet", dns_service])
+                    .status()
+                    .await
+                    .is_ok_and(|s| s.success())
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(150)).await;
+            }
+        })
+        .await
+        .context(
+            "Install Linux TUN DNS protection in Settings and check native-dialer-dns.service",
+        )?;
+    }
+    #[cfg(windows)]
+    let _dns_guard = if mode == config::Mode::Tun {
+        Some(
+            windows::dns::protect()
+                .await
+                .context("Windows DNS protection failed")?,
+        )
+    } else {
+        None
     };
     #[cfg(windows)]
     let mut listener = windows::Listener::bind(&socket)?;

@@ -1,4 +1,9 @@
 const messages = {
+  dns: ["DNS اختیاری · خالی بگذارید تا از DNS سیستم استفاده شود", "Optional DNS · Leave blank for system DNS"],
+  editLink: ["ویرایش لینک", "Edit link"],
+  applyLink: ["اعمال در لینک", "Apply to link"],
+  serverPort: ["پورت سرور", "Server port"],
+  invalidLink: ["لینک VLESS با WebSocket و TLS وارد کنید.", "Enter a VLESS link with WebSocket and TLS."],
   engine: ["هستهٔ TUN", "TUN engine"],
   nativeAdmin: [
     "برای TUN داخلی Xray، نسخهٔ دارای دسترسی را انتخاب یا نصب کنید. نیازی به sing-box نیست.",
@@ -78,9 +83,12 @@ const messages = {
   browse: ["انتخاب فایل", "Browse"],
   link: ["لینک VLESS · WebSocket + TLS", "VLESS link · WebSocket + TLS"],
   show: ["نمایش", "Show"],
+  installDns: ["نصب محافظ DNS برای TUN لینوکس", "Install Linux TUN DNS protection"],
+  dnsInstalled: ["محافظ نصب شد. اتصال را دوباره راه‌اندازی کنید.", "Protection installed. Restart the connection."],
+  useSni: ["استفاده از SNI جداگانه به جای نام میزبان WebSocket", "Use separate SNI instead of WebSocket host"],
   tlsNote: [
-    "نام میزبان WebSocket برای TLS استفاده می‌شود. SNI مجزا، ECH، پین گواهی و اثر انگشت لینک اعمال نمی‌شوند.",
-    "TLS uses the WebSocket hostname. Separate SNI, ECH, certificate pins and fingerprints in the link are ignored.",
+    "فقط WS با TLS و HTTP/1.1 اجرا می‌شود. پیش‌فرض TLS نام میزبان WebSocket است. ALPN سفارشی، ECH و اثر انگشت فقط در لینک ذخیره می‌شوند.",
+    "Requires WS over TLS with HTTP/1.1. TLS defaults to the WebSocket host. Custom ALPN, ECH and fingerprint are stored in the link only.",
   ],
   port: ["پورت SOCKS5", "SOCKS5 port"],
   backend: ["موتور TLS", "TLS backend"],
@@ -103,6 +111,11 @@ const messages = {
     "Select the correct configuration and restart to enable statistics. This will disconnect active sessions.",
   ],
   server: ["سرور", "Server"],
+  exitCountry: ["کشور خروجی", "Exit country"],
+  latency: ["تأخیر درخواست", "Request latency"],
+  probeAgain: ["سنجش مجدد", "Check again"],
+  probing: ["در حال سنجش…", "Checking…"],
+  probeFailed: ["ناموفق", "Unavailable"],
   sessions: ["نشست‌ها", "Sessions"],
   uptime: ["مدت فعالیت", "Uptime"],
   executable: ["فایل اجرایی", "Executable"],
@@ -127,6 +140,31 @@ let selected,
   logs = "",
   samples = [],
   polling = false;
+let probeKey, probePending = false, probeGeneration = 0;
+async function probe() {
+  if (!probeKey || probePending) return;
+  const generation = probeGeneration;
+  probePending = true;
+  $("probe").disabled = true;
+  $("latency").textContent = tr("probing");
+  try {
+    const result = await invoke("connection_probe");
+    if (generation !== probeGeneration) return;
+    const flag = String.fromCodePoint(...[...result.country].map((c) => 127397 + c.charCodeAt(0)));
+    $("country").textContent = flag + " " + result.country;
+    $("latency").textContent = result.ms + " ms";
+  } catch {
+    if (generation === probeGeneration) {
+      $("country").textContent = "—";
+      $("latency").textContent = tr("probeFailed");
+    }
+  } finally {
+    probePending = false;
+    $("probe").disabled = !probeKey;
+    if (generation !== probeGeneration && probeKey) probe();
+  }
+}
+$("probe").onclick = probe;
 const units = ["B", "KiB", "MiB", "GiB", "TiB"];
 function size(n) {
   let i = 0;
@@ -215,6 +253,14 @@ function renderDetails(m) {
   running = !!m;
   if ($("settings").open) syncMode();
   const c = m?.connection;
+  const key = m?.state === "ready" && c ? `${c.pid}:${c.socks}:${c.host}` : null;
+  if (key !== probeKey) {
+    probeKey = key;
+    probeGeneration++;
+    $("country").textContent = $("latency").textContent = "—";
+    $("probe").disabled = !key || probePending;
+    if (key) probe();
+  }
   showMode(m);
   $("state").textContent = !m
     ? tr("stopped")
@@ -313,6 +359,7 @@ function showMode(m) {
 function syncMode() {
   const tun = $("mode").value === "tun";
   $("helper").hidden = !tun;
+  $("installDns").hidden = !tun || selected?.windows;
   $("setupTun").hidden = !!selected?.windows;
   const native = $("engine").value === "xray";
   $("singFields").hidden = native;
@@ -348,6 +395,7 @@ function edit(mode) {
   $("show").textContent = tr("show");
   $("mode").value = mode || c.mode || "proxy";
   $("engine").value = c.tun_engine || "sing-box";
+  $("dns").value = c.dns || "";
   $("singBox").value = c.sing_box || "";
   syncMode();
   $("settings").showModal();
@@ -449,11 +497,87 @@ $("form").onsubmit = (e) => {
     xray: $("xray").value.trim(),
     vless: $("vless").value.trim(),
     backend: $("backend").value,
+    dns: $("dns").value.trim() || null,
+    ipv4_only: selected.config.ipv4_only || false,
     socks: Number($("socks").value),
     mode: $("mode").value,
     tun_engine: $("engine").value,
     sing_box: $("singBox").value.trim() || null,
   });
+};
+$("installDns").onclick = async () => {
+  $("installDns").disabled = true;
+  try {
+    await command("installDns");
+    $("problem").textContent = tr("dnsInstalled");
+  } catch (e) {
+    $("problem").textContent = String(e);
+  } finally {
+    $("installDns").disabled = false;
+  }
+};
+const linkKeys = {type:"network", security:"security", sni:"sni", alpn:"alpn", echConfigList:"echConfigList", fp:"fp"};
+function parseLink(value) {
+  const url = new URL(value.trim());
+  const fields = Object.fromEntries(url.searchParams);
+  if (url.protocol !== "vless:" || url.password || !url.hostname) throw new Error();
+  return { url, fields };
+}
+$("editLink").onclick = () => {
+  try {
+    const { url, fields } = parseLink($("vless").value);
+    $("useSni").checked = fields.useSni === "1";
+    $("extraFields").replaceChildren();
+    for (const [key, id] of Object.entries(linkKeys)) $(id).value = fields[key] || "";
+    for (const [key, value] of Object.entries(fields)) {
+      if (Object.hasOwn(linkKeys, key) || ["host","path","encryption","useSni"].includes(key)) continue;
+      const label = document.createElement("label"), input = document.createElement("input");
+      label.textContent = key;
+      input.dir = "ltr";
+      input.dataset.key = key;
+      input.value = value;
+      label.append(input);
+      $("extraFields").append(label);
+    }
+    $("address").value = url.hostname;
+    $("serverPort").value = url.port || "443";
+    $("uuid").value = url.username;
+    $("wsHost").value = fields.host || "";
+    $("wsHost").placeholder = fields.sni || url.hostname;
+    $("wsPath").value = fields.path || "/";
+    $("encryption").value = fields.encryption || "none";
+    $("problem").textContent = "";
+    $("linkDialog").showModal();
+  } catch {
+    $("problem").textContent = tr("invalidLink");
+  }
+};
+$("cancelLink").onclick = () => $("linkDialog").close();
+$("linkDialog").onclose = () => $("linkForm").reset();
+$("linkForm").onsubmit = (event) => {
+  event.preventDefault();
+  const { url, fields } = parseLink($("vless").value);
+  url.hostname = $("address").value;
+  url.username = $("uuid").value;
+  if ($("serverPort").value !== (url.port || "443")) url.port = $("serverPort").value;
+  for (const [key, id, fallback] of [
+    ["host", "wsHost", ""], ["path", "wsPath", "/"], ["encryption", "encryption", "none"],
+  ]) {
+    const value = $(id).value;
+    if (value === (fields[key] ?? fallback)) continue;
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  }
+  const update = (key, value) => {
+    if (value === (fields[key] ?? "")) return;
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  };
+  update("useSni", $("useSni").checked ? "1" : "");
+  for (const [key, id] of Object.entries(linkKeys)) update(key, $(id).value);
+  for (const input of $("extraFields").querySelectorAll("input")) update(input.dataset.key, input.value);
+  $("vless").value = url.href;
+  $("linkDialog").close();
 };
 $("show").onclick = () => {
   const v = $("vless");

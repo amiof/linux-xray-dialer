@@ -8,7 +8,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn tool(name: &str) -> Command {
+pub(crate) fn tool(name: &str) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

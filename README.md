@@ -18,7 +18,18 @@ Rust CLI for VLESS over WebSocket and TLS through a CDN on Linux and Windows. No
 
 ## Desktop dashboard (Tauri 2)
 
-Build both binaries into the same directory from the project root. On Linux install GTK 3 and WebKitGTK 4.1 development packages alongside the CLI build dependencies. On Windows use the Rust MSVC toolchain with the Windows SDK and WebView2 Runtime.
+Install the prerequisites for your platform, then build both binaries into the same directory from the project root.
+
+**Linux (Ubuntu/Debian):** Install [stable Rust and Cargo](https://rustup.rs/), then install the compiler and development libraries for the CLI and desktop UI:
+
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config libssl-dev libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev ca-certificates
+```
+
+On other Linux distributions, install the equivalent OpenSSL, GLib, GTK 3 and WebKitGTK 4.1 development packages, along with a C compiler and pkg-config.
+
+**Windows:** Install [stable Rust](https://rustup.rs/) with the MSVC toolchain, [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the Desktop development with C++ workload and a Windows SDK, and the [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). Open a new PowerShell window after installation. No separate OpenSSL installation is needed for the Windows build.
 
 ```sh
 cargo build --release --locked
@@ -33,11 +44,19 @@ The dashboard reopens the last selected file when available. Otherwise it opens 
 
 The connection panel shows the running server separately from the selected file. The graph samples forwarded WebSocket payload bytes each second, excluding TLS overhead, control frames and handshake data. Totals reset on restart. The log shows up to 120 recent lines from the last 32 KiB. Use `native-dialer metrics` for JSON counters. A supervisor started with an older CLI needs one restart for metrics.
 
+When a connection is ready, the dashboard uses system curl through its local SOCKS proxy to query ipwho.is for the VPN exit country and displays the request time as latency. The service sees the VPN exit IP. Use **Check again** to repeat the measurement; it is an HTTPS request time, not ICMP ping. A working curl installation is required.
+
 ### Download cores from Settings
 
 Use **Download latest** beside Xray or, in TUN mode, sing-box. **Browse** and manual paths remain available. On x64 the dashboard checks the latest stable GitHub release from [XTLS/Xray-core](https://github.com/XTLS/Xray-core/releases/latest) or [SagerNet/sing-box](https://github.com/SagerNet/sing-box/releases/latest), verifies the archive against the published SHA-256 digest and extracts the executable (plus wintun.dll for Windows Xray) into the user configuration directory under `cores/<name>/<version>`. A successful download immediately updates just that core path in the selected file. If no file exists, it creates a draft. Save other edits before restarting the running connection. Manual paths take precedence when saved. The download does not grant system privileges. For Linux TUN, select the protected installation described below.
 
 Downloads use system curl and tar, plus unzip on Linux. On Windows these tools must be available in System32.
+
+Use **Edit link** beside the VLESS field to change the server, port, UUID, WebSocket host, path or encryption. **Apply to link** updates the draft. Choose **Validate and save**, then restart an active connection.
+
+For sing-box TUN exits without IPv6 connectivity, set `"ipv4_only": true` to return only IPv4 addresses for intercepted DNS queries. With system DNS, sing-box rejects IPv6 connections so dual-stack clients can retry IPv4.
+
+The optional `dns` field accepts one IPv4 or IPv6 address. Leave it blank in Settings (omit it or use `null` in JSON) to keep the system resolver and omit Xray DNS settings. For a local DNSCrypt listener such as `127.0.2.1`, use the system setting or enter its loopback IP for local TUN resolution. Xray forwards intercepted DNS queries via VLESS. In Proxy mode, a custom resolver applies to port 53 queries sent through SOCKS. Ordinary SOCKS domain requests use the remote server's resolver. The initial VPN endpoint lookup uses system DNS before the tunnel starts.
 
 ## Proxy and TUN
 
@@ -48,7 +67,11 @@ For CLI use set `"mode": "tun"` and `"tun_engine": "xray"` for [Xray TUN](https:
 - Linux requires /dev/net/tun and CAP_NET_ADMIN. In Settings choose TUN and **Install and enable TUN**, approve the Linux authentication prompt and save. This reuses a prepared installation or downloads and verifies the official release, then uses pkexec to install a root-owned copy under /usr/local/libexec/native-dialer with an ACL for the invoking user. Only that copy receives CAP_NET_ADMIN. The dashboard needs a polkit agent, pkexec, setfacl and libcap tools. Manual paths are still supported. The selected TUN engine needs the capability. Use a protected installation even for Xray.
 - On Windows, starting or restarting TUN from the dashboard requests UAC consent and reopens the dashboard as administrator with the selected file. Use trusted configurations and executables. For the CLI use an elevated terminal. If supplying your own Xray, keep a matching wintun.dll beside xray.exe.
 
-The server address is resolved before routing starts. Its selected IP is excluded to avoid a routing loop, including other connections to that IP. Loopback and OS routing exceptions still apply. sing-box sends intercepted port 53 traffic to Cloudflare over TCP. Native Xray sets Cloudflare DNS on the Windows adapter and leaves Linux resolver settings unchanged. DNS outside the tunnel is possible. UDP requires server support. This is not a kill switch. Traffic can go directly when the tunnel stops.
+The server address is resolved before routing starts. Its selected IP is excluded to avoid a routing loop, including other connections to that IP. Loopback and OS routing exceptions still apply. Linux TUN requires systemd-resolved and nftables. Install them first, then choose **Install Linux TUN DNS protection** in Settings once with administrator approval. For CLI-only setup run `sudo sh desktop/src/install-dns.sh`. With system DNS the ndsys0 unit keeps the existing resolver. With a custom resolver the ndtun0 unit sets the DNS route to ~. and directs queries to the tunnel gateway. Reinstall protection once when upgrading from the single-unit version. Both engines intercept port 53 for the selected resolver. While active, nftables rejects TCP and UDP ports 53 and 853 outside loopback and the active tunnel, including local network DNS. TUN startup requires the service to be active. This affects the whole system and may prevent local name resolution. Stop the tunnel before uninstalling with `sudo systemctl disable --now native-dialer-dns.service native-dialer-system-dns.service`. Proxy mode does not change system firewall rules. Native Xray sets the selected DNS on the Windows adapter. Encrypted DNS over HTTPS follows normal web routing. UDP requires server support. This is not a kill switch. Traffic can go directly when the tunnel stops.
+
+Windows TUN uses a dynamic Windows Filtering Platform session for both engines. Once the ndtun0 adapter is available, the supervisor blocks outbound TCP and UDP to ports 53 and 853 on other interfaces, except loopback. Startup fails if the filters cannot be installed. Closing the supervisor releases them. This covers conventional DNS, DoT and DoQ on those ports. HTTPS DNS uses ordinary web routing. An off-tunnel LAN resolver may become unreachable. The guard does not cover the initial server lookup or traffic after shutdown.
+
+To exercise the Windows filters from an elevated terminal with no active VPN, set `ND_TEST_DNS` to a reachable external IPv4 DNS server and run `cargo test --locked --bin native-dialer temporary_dns_filters -- --ignored`. This briefly blocks external DNS on all adapters and checks loopback, blocked ports and cleanup.
 
 ## Windows x64
 
@@ -102,7 +125,7 @@ Set XRAY before configuring. Otherwise configure checks Xray-linux-64/xray in th
 
 ### Import a VLESS link
 
-Use this **instead of interactive configure** only if you accept browser-mode semantics. Supply a private file containing one link. The import preserves the VLESS encryption string for Xray. TCP connects to the server address in the link. The TLS name and HTTP Host use WS host, falling back to SNI and then the original host. It does not apply separate SNI overrides, certificate pins, ECH, fingerprint, masks, or insecure flags. System certificate and hostname verification remain mandatory. Avoid this mode if those additional protections are required.
+Use this **instead of interactive configure** only if you accept browser-mode semantics. Supply a private file containing one link. The import preserves the VLESS encryption string for Xray. TCP connects to the server address in the link. TLS uses the WebSocket host by default. Enable **Use separate SNI** in the editor (link parameter `useSni=1`) to verify the explicit SNI instead. HTTP Host uses the WebSocket host, falling back to SNI and then the server. The editor preserves other link parameters, but the dialer only runs WS over TLS with HTTP/1.1. Custom ALPN, certificate pins, ECH, fingerprint, masks and insecure flags are not applied. System certificate and hostname verification remain mandatory. Avoid this mode if those additional protections are required.
 
 ```sh
 native-dialer configure --browser-link config-v2ray.txt
