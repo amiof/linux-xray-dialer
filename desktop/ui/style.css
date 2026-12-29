@@ -544,5 +544,5 @@ main {
 .configActions button { font-size: .88rem; padding: 5px 10px; }
 .configActions button:last-child { color: #ffabae; margin-inline-start: auto; }
 #rawLink { width: 100%; resize: vertical; font: 14px/1.6 monospace; overflow-wrap: anywhere; margin-block: 8px; }
-#rawError { color: #ffabae; overflow-wrap: anywhere; }
+#rawError, #fieldError { color: #ffabae; overflow-wrap: anywhere; }
 #rawTitle { overflow-wrap: anywhere; }

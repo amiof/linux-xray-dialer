@@ -271,7 +271,7 @@ pub async fn serve(dir: &Path, mut p: Profile, check: bool) -> Result<()> {
     );
     let (tx, mut rx) = tokio::sync::watch::channel(("starting", 0));
     let started = std::time::Instant::now();
-    let connection = serde_json::json!({"mode":mode,"fragment":p.fragment,"mux":p.mux,"allow_dns_leaks":p.allow_dns_leaks,"tun_engine":p.tun_engine,"pid":pid,"address":p.address,"host":p.host,"port":p.port,"socks":p.socks,"backend":p.backend,"xray":p.xray});
+    let connection = serde_json::json!({"mode":mode,"fragment":p.fragment,"mux":p.mux,"performance":p.performance,"allow_dns_leaks":p.allow_dns_leaks,"tun_engine":p.tun_engine,"pid":pid,"address":p.address,"host":p.host,"port":p.port,"socks":p.socks,"backend":p.backend,"xray":p.xray});
     #[cfg(target_os = "linux")]
     let dns_service =
         (mode == config::Mode::Tun && !p.allow_dns_leaks).then(|| tun::dns_service(&p));

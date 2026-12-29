@@ -6,5 +6,6 @@
   "tun_engine": "sing-box",
   "mode": "proxy",
   "sing_box": null,
+  "performance": false,
   "backend": "rustls"
 }

@@ -2,7 +2,7 @@ use crate::{Profile, tls};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{
-    SinkExt, StreamExt,
+    FutureExt, SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
 use serde::Deserialize;
@@ -24,11 +24,11 @@ pub static UP: AtomicU64 = AtomicU64::new(0);
 pub static DOWN: AtomicU64 = AtomicU64::new(0);
 pub const MAX_SESSIONS: usize = 256;
 const WAIT: Duration = Duration::from_secs(30);
-fn limits() -> Option<WebSocketConfig> {
+fn limits(performance: bool, local: bool) -> Option<WebSocketConfig> {
     Some(
         WebSocketConfig::default()
-            .read_buffer_size(8192)
-            .write_buffer_size(0)
+            .read_buffer_size(if performance && !local { 16384 } else { 8192 })
+            .write_buffer_size(if performance && local { 16384 } else { 0 })
             .max_message_size(Some(1024 * 1024))
             .max_frame_size(Some(1024 * 1024))
             .max_write_buffer_size(2 * 1024 * 1024),
@@ -62,7 +62,7 @@ fn request(msg: Message, url: &str) -> Result<tokio_tungstenite::tungstenite::ht
     }
     Ok(req)
 }
-async fn control(port: u16) -> Result<Ws<TcpStream>> {
+async fn control(port: u16, performance: bool) -> Result<Ws<TcpStream>> {
     let addr = format!("127.0.0.1:{port}");
     let mut tcp = TcpStream::connect(&addr).await?;
     tcp.write_all(format!("GET / HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes())
@@ -81,7 +81,7 @@ async fn control(port: u16) -> Result<Ws<TcpStream>> {
     Ok(client_async_with_config(
         format!("ws://{addr}/websocket?token={token}"),
         tcp,
-        limits(),
+        limits(performance, true),
     )
     .await?
     .0)
@@ -90,6 +90,7 @@ async fn pump<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Unp
     mut src: SplitStream<&mut Ws<A>>,
     mut dst: SplitSink<&mut Ws<B>, Message>,
     upstream: bool,
+    batch: bool,
 ) -> Result<()> {
     let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
     heartbeat.tick().await;
@@ -103,7 +104,39 @@ async fn pump<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Unp
                 _=>return Ok(())
             }
         };
-        let bytes = msg.len() as u64;
+        let mut bytes = msg.len() as u64;
+        if batch && bytes < 4096 {
+            // Drain only frames already available. Never wait to fill a batch.
+            let ended = timeout(WAIT, async {
+                dst.feed(msg).await?;
+                for _ in 1..16 {
+                    match src.next().now_or_never() {
+                        None => break,
+                        Some(Some(Ok(m @ (Message::Text(_) | Message::Binary(_))))) => {
+                            bytes += m.len() as u64;
+                            dst.feed(m).await?;
+                            if bytes >= 16384 {
+                                break;
+                            }
+                        }
+                        Some(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                        end => {
+                            dst.flush().await?;
+                            end.flatten().transpose()?;
+                            return Ok::<_, WsError>(true);
+                        }
+                    }
+                }
+                dst.flush().await?;
+                Ok(false)
+            })
+            .await??;
+            DOWN.fetch_add(bytes, Ordering::Relaxed);
+            if ended {
+                return Ok(());
+            }
+            continue;
+        }
         timeout(WAIT, dst.send(msg)).await??;
         (if upstream { &UP } else { &DOWN }).fetch_add(bytes, Ordering::Relaxed);
     }
@@ -111,12 +144,13 @@ async fn pump<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Unp
 async fn relay<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Unpin>(
     a: &mut Ws<A>,
     b: &mut Ws<B>,
+    performance: bool,
 ) -> Result<()> {
     let (a_tx, a_rx) = a.split();
     let (b_tx, b_rx) = b.split();
     tokio::select! {
-        result=pump(a_rx,b_tx,true)=>result.context("to_upstream"),
-        result=pump(b_rx,a_tx,false)=>result.context("to_xray"),
+        result=pump(a_rx,b_tx,true,false)=>result.context("to_upstream"),
+        result=pump(b_rx,a_tx,false,performance)=>result.context("to_xray"),
     }
 }
 mod xhttp;
@@ -149,14 +183,18 @@ async fn session(
     let open = async {
         let req = request(m, &p.url())?;
         let stream = transport(&p, &c).await?;
-        Ok::<_, anyhow::Error>(client_async_with_config(req, stream, limits()).await?.0)
+        Ok::<_, anyhow::Error>(
+            client_async_with_config(req, stream, limits(p.performance, false))
+                .await?
+                .0,
+        )
     };
     let Ok(Ok(mut remote)) = timeout(WAIT, open).await else {
         let _ = timeout(Duration::from_secs(1), local.send(Message::text("fail"))).await;
         anyhow::bail!("setup failed")
     };
     timeout(WAIT, local.send(Message::text("ok"))).await??;
-    let result = relay(&mut local, &mut remote).await;
+    let result = relay(&mut local, &mut remote, p.performance).await;
     let _ = timeout(Duration::from_secs(1), async {
         tokio::join!(local.close(None), remote.close(None))
     })
@@ -174,7 +212,12 @@ pub async fn run(
 
     loop {
         while tasks.try_join_next().is_some() {}
-        let Ok(Ok(mut ws)) = timeout(Duration::from_secs(4), control(port)).await else {
+        let Ok(Ok(mut ws)) = timeout(
+            Duration::from_secs(4),
+            control(port, p.performance && !p.xhttp),
+        )
+        .await
+        else {
             health.send_replace(("reconnecting", tasks.len()));
             sleep(Duration::from_millis(300)).await;
             continue;
@@ -249,14 +292,21 @@ mod tests {
 
     #[tokio::test]
     async fn duplex_and_ping() {
+        for performance in [false, true] {
+            UP.store(0, Ordering::Relaxed);
+            DOWN.store(0, Ordering::Relaxed);
+            check_relay(performance).await;
+        }
+    }
+    async fn check_relay(performance: bool) {
         use tokio_tungstenite::tungstenite::protocol::Role;
         let (a, b) = tokio::io::duplex(2048);
         let (c, d) = tokio::io::duplex(2048);
         let mut local = Ws::from_raw_socket(a, Role::Server, None).await;
         let mut upstream = Ws::from_raw_socket(d, Role::Server, None).await;
-        let mut x = Ws::from_raw_socket(b, Role::Client, None).await;
-        let mut y = Ws::from_raw_socket(c, Role::Client, None).await;
-        let task = tokio::spawn(async move { relay(&mut x, &mut y).await });
+        let mut x = Ws::from_raw_socket(b, Role::Client, limits(performance, true)).await;
+        let mut y = Ws::from_raw_socket(c, Role::Client, limits(performance, false)).await;
+        let task = tokio::spawn(async move { relay(&mut x, &mut y, performance).await });
         timeout(Duration::from_secs(2), async {
             upstream.send(Message::Ping(vec![7].into())).await.unwrap();
             assert_eq!(
@@ -272,6 +322,16 @@ mod tests {
             );
             assert_eq!(UP.load(Ordering::Relaxed), 2);
             assert_eq!(DOWN.load(Ordering::Relaxed), 5);
+            for i in 0..40 {
+                upstream.feed(Message::binary(vec![i; 16])).await.unwrap();
+            }
+            upstream.flush().await.unwrap();
+            for i in 0..40 {
+                assert_eq!(
+                    local.next().await.unwrap().unwrap(),
+                    Message::binary(vec![i; 16])
+                );
+            }
             local.close(None).await.unwrap();
             task.await.unwrap().unwrap();
         })

@@ -1,5 +1,6 @@
 const messages = {
   advancedTab: ["پیشرفته", "Advanced"],
+  performanceHelp: ["دانلود WebSocket را با بافر بزرگ‌تر و ارسال گروهی بهینه می‌کند. مصرف حافظه بیشتر می‌شود. روی XHTTP اثری ندارد.", "Batch WebSocket downloads with larger buffers. Uses more memory. No effect on XHTTP."],
   fragmentHelp: ["ارسال اولیهٔ TLS را به قطعات کوچک‌تر تقسیم می‌کند. فاصلهٔ بیشتر می‌تواند اتصال را کند کند.", "Split the first TLS write into smaller chunks. Longer intervals can slow connection setup."],
   chunkSize: ["اندازهٔ قطعه (بایت)", "Chunk size (bytes)"],
   chunkDelay: ["فاصله (میلی‌ثانیه)", "Interval (ms)"],
@@ -43,7 +44,7 @@ const messages = {
   dns: ["DNS اختیاری · خالی بگذارید تا از DNS سیستم استفاده شود", "Optional DNS · Leave blank for system DNS"],
   editLink: ["ویرایش فیلدها", "Edit fields"],
   newLink: ["افزودن دستی", "Add manually"],
-  editConfig: ["ویرایش کانفیگ", "Edit config"],
+  editConfig: ["ویرایش متنی", "Edit text"],
   copyConfig: ["کپی کانفیگ", "Copy config"],
   copied: ["لینک کامل کپی شد.", "Full link copied."],
   copyFailed: ["کپی نشد. از ویرایش متنی استفاده کنید.", "Copy failed. Open the text editor to copy manually."],
@@ -723,12 +724,14 @@ async function run(action, data, activate = false) {
 }
 function advancedValues(c = {}) {
   return {
+    performance: c.performance ?? false,
     fragment: { enabled: false, size: 64, interval_ms: 2, ...c.fragment },
     mux: { enabled: false, concurrency: 8, xudp_concurrency: 16, ...c.mux },
   };
 }
 function loadAdvanced(c) {
-  const {fragment, mux} = advancedValues(c);
+  const {performance, fragment, mux} = advancedValues(c);
+  $("performance").checked = performance;
   $("fragment").checked = fragment.enabled;
   $("chunkSize").value = fragment.size;
   $("chunkDelay").value = fragment.interval_ms;
@@ -739,6 +742,7 @@ function loadAdvanced(c) {
 }
 function readAdvanced() {
   return {
+    performance: $("performance").checked,
     fragment: { enabled: $("fragment").checked, size: Number($("chunkSize").value), interval_ms: Number($("chunkDelay").value) },
     mux: { enabled: $("mux").checked, concurrency: Number($("tcpStreams").value), xudp_concurrency: Number($("udpStreams").value) },
   };
@@ -901,25 +905,25 @@ $("rawDialog").oncancel = event => { if (busy) event.preventDefault(); };
 $("rawDialog").onclose = () => { $("rawLink").value = originalLink = ""; };
 $("rawForm").onsubmit = async event => {
   event.preventDefault();
+  await saveLink(originalLink, $("rawLink").value.trim(), $("rawDialog"), $("rawError"), $("rawLink").disabled);
+};
+async function saveLink(old, link, dialog, error, deleting = false) {
   if (busy) return;
-  const old = originalLink;
-  const link = $("rawLink").value.trim();
   const active = old && selected.config.vless.trim() === old;
-  const deleting = $("rawLink").disabled;
   if (!deleting) {
     try {
       if (/\r|\n/.test(link)) throw new Error();
       linkInfo(link);
-    } catch { $("rawError").textContent = tr("invalidLink"); return; }
-    if (old === link) { $("rawDialog").close(); return; }
+    } catch { error.textContent = tr("invalidLink"); return; }
+    if (old === link) { dialog.close(); return; }
     if (links.includes(link) || link === selected.config.vless.trim()) {
-      $("rawError").textContent = tr("duplicateLink");
+      error.textContent = tr("duplicateLink");
       return;
     }
   }
   ++linkRequest;
   lock(true);
-  $("rawSubmit").disabled = $("rawCancel").disabled = $("editLink").disabled = true;
+  for (const button of dialog.querySelectorAll("button")) button.disabled = true;
   $("problem").textContent = $("linkFeedback").textContent = "";
   try {
     const restart = active && running && !deleting;
@@ -930,17 +934,17 @@ $("rawForm").onsubmit = async event => {
       selected.config.vless = $("vless").value = link;
       showConfigName();
     }
-    $("rawDialog").close();
+    dialog.close();
     renderLinks();
     if (restart) await command("restart");
   } catch (e) {
-    $($("rawDialog").open ? "rawError" : "problem").textContent = String(e);
+    (dialog.open ? error : $("problem")).textContent = String(e);
   } finally {
-    $("rawSubmit").disabled = $("rawCancel").disabled = $("editLink").disabled = false;
+    for (const button of dialog.querySelectorAll("button")) button.disabled = false;
     lock(false);
     refresh();
   }
-};
+}
 function renderLinks() {
   const list = $("linkList");
   list.replaceChildren();
@@ -987,6 +991,7 @@ function renderLinks() {
     actions.className = "configActions";
     for (const [key, handler] of [
       ["copyConfig", () => copyConfig(link)],
+      ["editLink", () => openFields(link)],
       ["editConfig", () => openRaw(link)],
       ["deleteConfig", () => openRaw(link, true)],
     ]) {
@@ -1042,9 +1047,15 @@ function parseLink(value) {
   if (url.protocol !== "vless:" || url.password || !url.hostname) throw new Error();
   return { url, fields };
 }
-$("editLink").onclick = () => {
+let fieldSource = "";
+$("editLink").onclick = () => openFields($("rawLink").value);
+function openFields(link) {
   try {
-    const { url, fields } = parseLink($("rawLink").value);
+    const { url, fields } = parseLink(link);
+    fieldSource = link;
+    $("fieldError").textContent = "";
+    const restart = running && selected.config.vless.trim() === link;
+    $("fieldSubmit").textContent = tr($("rawDialog").open ? "applyLink" : restart ? "apply" : "saveLink");
     $("useSni").checked = fields.useSni === "1" || (fields.useSni == null && ["xhttp","splithttp"].includes(fields.type));
     $("extraFields").replaceChildren();
     for (const [key, id] of Object.entries(linkKeys)) $(id).value = fields[key] || "";
@@ -1069,14 +1080,20 @@ $("editLink").onclick = () => {
     $("rawError").textContent = "";
     $("linkDialog").showModal();
   } catch {
-    $("rawError").textContent = tr("invalidLink");
+    $($("rawDialog").open ? "rawError" : "linkFeedback").textContent = tr("invalidLink");
   }
-};
+}
 $("cancelLink").onclick = () => $("linkDialog").close();
-$("linkDialog").onclose = () => $("linkForm").reset();
-$("linkForm").onsubmit = (event) => {
+$("linkDialog").oncancel = event => { if (busy) event.preventDefault(); };
+$("linkDialog").onclose = () => {
+  fieldSource = "";
+  $("linkForm").reset();
+  $("extraFields").replaceChildren();
+};
+$("linkForm").onsubmit = async event => {
   event.preventDefault();
-  const { url, fields } = parseLink($("rawLink").value);
+  if (busy) return;
+  const { url, fields } = parseLink(fieldSource);
   url.hostname = $("address").value;
   url.username = $("uuid").value;
   if ($("serverPort").value !== (url.port || "443")) url.port = $("serverPort").value;
@@ -1097,8 +1114,12 @@ $("linkForm").onsubmit = (event) => {
   for (const [key, id] of Object.entries(linkKeys)) update(key, $(id).value);
   url.searchParams.delete("echConfigList");
   for (const input of $("extraFields").querySelectorAll("input")) update(input.dataset.key, input.value);
-  $("rawLink").value = url.href;
-  $("linkDialog").close();
+  if ($("rawDialog").open) {
+    $("rawLink").value = url.href;
+    $("linkDialog").close();
+  } else {
+    await saveLink(fieldSource, url.href, $("linkDialog"), $("fieldError"));
+  }
 };
 $("close").onclick = () => $("settings").close();
 $("edit").onclick = () => (selected ? edit() : run("new"));

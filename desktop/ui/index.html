@@ -159,8 +159,9 @@
         <div id="extraFields"></div>
         <p data-text="tlsNote"></p>
         <label>Encryption<input id="encryption" dir="ltr" required /></label>
+        <p id="fieldError" role="alert"></p>
         <div class="row">
-          <button class="primary" data-text="applyLink"></button>
+          <button class="primary" id="fieldSubmit" type="submit"></button>
           <button type="button" id="cancelLink" data-text="close"></button>
         </div>
       </form>
@@ -280,6 +281,10 @@
         </div>
         </div>
         <div id="advanced" role="tabpanel" aria-labelledby="advancedTab" hidden>
+          <section>
+            <label class="row"><input type="checkbox" id="performance" />Performance (WS)</label>
+            <p data-text="performanceHelp"></p>
+          </section>
           <section>
             <label class="row"><input type="checkbox" id="fragment" />Fragment</label>
             <p data-text="fragmentHelp"></p>

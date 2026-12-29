@@ -66,6 +66,8 @@ pub struct Profile {
     #[serde(default)]
     pub mux: Mux,
     #[serde(default)]
+    pub performance: bool,
+    #[serde(default)]
     pub routing: Routing,
     pub backend: tls::Backend,
     pub address: String,
@@ -251,6 +253,7 @@ pub fn configure(path: &Path, link: Option<String>) -> Result<()> {
         mode: Mode::Proxy,
         fragment: Fragment::default(),
         mux: Mux::default(),
+        performance: false,
         allow_dns_leaks: false,
         tun_engine: TunEngine::SingBox,
         sing_box: None,
@@ -511,6 +514,8 @@ struct FileConfig {
     #[serde(default)]
     mux: Mux,
     #[serde(default)]
+    performance: bool,
+    #[serde(default)]
     mode: Mode,
     #[serde(default)]
     allow_dns_leaks: bool,
@@ -544,6 +549,7 @@ pub fn from_file(data: &[u8]) -> Result<Profile> {
         xhttp_extra: Default::default(),
         fragment: cfg.fragment,
         mux: cfg.mux,
+        performance: cfg.performance,
         xray: cfg.xray,
         backend: cfg.backend,
         dns: cfg.dns,
@@ -625,10 +631,13 @@ fn advanced_profile_defaults_and_validation() {
     let load = |v: &serde_json::Value| from_file(&serde_json::to_vec(v).unwrap());
     let p = load(&file).unwrap();
     assert!(!p.fragment.enabled);
+    assert!(!p.performance);
+    file["performance"] = json!(true);
     assert!(p.generated()["outbounds"][0].get("mux").is_none());
     file["fragment"] = json!({"enabled":true});
     file["mux"] = json!({"enabled":true,"concurrency":4});
     let p = load(&file).unwrap();
+    assert!(p.performance);
     assert_eq!(p.fragment.size, 64);
     assert_eq!(
         p.generated()["outbounds"][0]["mux"],

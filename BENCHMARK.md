@@ -34,3 +34,9 @@ Both clients offered TLS 1.3 and 1.2 with ALPN http/1.1. Both ServerHellos selec
 |Rustls 0.23.49 with ring|1302 1301 1303|0018 001d 0017|0503 0403 0807|51 45 35 0 16 23 43 10 13 11 5|
 
 Rustls extension order varied between captures. No Android device, GnuTLS, libcurl or Chromium measurements were made. One approved external profile was tested with Rustls and browser-mode settings. A verified HTTPS request to example.com returned 200 after restart. The Xray-facing WebSocket also reported an unclean close. This test is excluded from the comparison.
+
+## WebSocket download experiment
+
+Enable **Performance (WS)** under **Settings → Advanced** or set `"performance": true` in the profile and reconnect. This experimental option is off by default. It leaves Mux, Fragment, TLS verification and XHTTP unchanged. It uses a 16 KiB receive buffer on the remote WebSocket and batches immediately available frames after a small download frame, up to 16 frames per flush. It never waits for more frames to fill a batch. Higher memory use and slower transfers are possible.
+
+For local throughput, run `BACKEND=rustls DIALER=target/release/native-dialer BULK=1 PERFORMANCE=1 python tests/loopback.py` and repeat with `PERFORMANCE=0`. Bulk mode streams 1 MiB per session while reading the echo concurrently. Compare multiple alternating runs. Internet downloads also depend on connection setup, the server and the network route.

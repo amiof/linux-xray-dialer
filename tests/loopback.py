@@ -6,6 +6,7 @@ import subprocess as sp, tempfile, threading, time, uuid, contextlib
 binary = os.path.abspath(os.environ.get("DIALER", "target/debug/native-dialer"))
 xray = os.path.abspath(os.environ.get("XRAY", "Xray-linux-64/xray"))
 local = "127.0.0.1"
+bulk = os.getenv("BULK") == "1"
 
 
 class Echo(socketserver.BaseRequestHandler):
@@ -45,9 +46,16 @@ def probe(_, hold=None):
         if _ == 0 and os.getenv("HOLD_SECONDS"):
             time.sleep(int(os.environ["HOLD_SECONDS"]))
         data = bytes(range(256)) * 128
-        for i in range(32):
-            s.sendall(data)
-            assert receive(s, len(data)) == data
+        if bulk:
+            payload = data * 32
+            sender = threading.Thread(target=s.sendall, args=(payload,))
+            sender.start()
+            assert receive(s, len(payload)) == payload
+            sender.join()
+        else:
+            for i in range(32):
+                s.sendall(data)
+                assert receive(s, len(data)) == data
         return latency
 
 
@@ -146,6 +154,7 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
     save(
         "native-dialer/profile.json",
         dict(
+            performance=os.getenv("PERFORMANCE") == "1",
             backend=os.getenv("BACKEND", "openssl"),
             address=local,
             host="localhost",
@@ -170,9 +179,11 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
         time.sleep(0.05)
     else:
         raise TimeoutError("supervisor")
-    with socket.create_connection((local, socks), timeout=3) as s:
-        s.sendall(b"\x05\x01\x00")
-        assert receive(s, 2) == b"\x05\xff"
+    # Keep the negative SOCKS negotiation test in the standard suite.
+    if not bulk:
+        with socket.create_connection((local, socks), timeout=3) as s:
+            s.sendall(b"\x05\x01\x00")
+            assert receive(s, 2) == b"\x05\xff"
     if os.getenv("HOLD_CONNECTIONS"):
 
         def status():
