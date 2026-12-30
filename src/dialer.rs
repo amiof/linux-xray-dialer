@@ -1,6 +1,7 @@
+use crate::ani::{Engine, recovery};
 use crate::{Profile, tls};
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{
     FutureExt, SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
@@ -154,44 +155,74 @@ async fn relay<A: AsyncRead + AsyncWrite + Unpin, B: AsyncRead + AsyncWrite + Un
     }
 }
 mod xhttp;
-async fn transport(p: &Profile, c: &tls::Connector) -> Result<Box<dyn tls::Stream>> {
+async fn transport(
+    p: &Profile,
+    c: &tls::Connector,
+    ani: Option<&Engine>,
+) -> Result<Box<dyn tls::Stream>> {
     if p.core_tls() {
         let port = p.tls_port.context("ECH and pcs require managed Xray TLS")?;
         let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
         tcp.set_nodelay(true)?;
         return Ok(Box::new(tcp));
     }
+    if let Some(engine) = ani {
+        return engine.open(p, c).await;
+    }
     let tcp = TcpStream::connect((p.address.as_str(), p.port)).await?;
     tcp.set_nodelay(true)?;
-    let stream = if p.fragment.enabled {
-        c.connect(p.tls_name(), tls::FirstWrite::new(tcp, p.fragment))
-            .await?
+    handshake(p, c, tcp, p.fragment).await
+}
+pub(crate) async fn handshake(
+    p: &Profile,
+    c: &tls::Connector,
+    tcp: TcpStream,
+    fragment: crate::config::Fragment,
+) -> Result<Box<dyn tls::Stream>> {
+    if fragment.enabled {
+        c.connect(p.tls_name(), tls::FirstWrite::new(tcp, fragment))
+            .await
     } else {
-        c.connect(p.tls_name(), tcp).await?
-    };
-    Ok(stream)
+        c.connect(p.tls_name(), tcp).await
+    }
 }
 async fn session(
     mut local: Ws<TcpStream>,
     m: Message,
     p: Arc<Profile>,
     c: tls::Connector,
+    ani: Option<Arc<Engine>>,
 ) -> Result<()> {
+    let ani = ani.as_deref();
     if p.xhttp {
-        return xhttp::session(local, m, &p, &c).await;
+        return xhttp::session(local, m, &p, &c, ani).await;
     }
     let open = async {
         let req = request(m, &p.url())?;
-        let stream = transport(&p, &c).await?;
+        let stream = transport(&p, &c, ani).await?;
         Ok::<_, anyhow::Error>(
             client_async_with_config(req, stream, limits(p.performance, false))
-                .await?
+                .await
+                .map_err(|e| {
+                    if ani.is_some() {
+                        recovery::ws(e)
+                    } else {
+                        e.into()
+                    }
+                })?
                 .0,
         )
     };
-    let Ok(Ok(mut remote)) = timeout(WAIT, open).await else {
-        let _ = timeout(Duration::from_secs(1), local.send(Message::text("fail"))).await;
-        anyhow::bail!("setup failed")
+    let mut remote = match timeout(WAIT, open).await {
+        Ok(Ok(remote)) => remote,
+        failed => {
+            let _ = timeout(Duration::from_secs(1), local.send(Message::text("fail"))).await;
+            return Err(match failed {
+                Ok(Err(e)) => e,
+                Err(e) if ani.is_some() => recovery::timeout(e),
+                _ => anyhow::anyhow!("setup failed"),
+            });
+        }
     };
     timeout(WAIT, local.send(Message::text("ok"))).await??;
     let result = relay(&mut local, &mut remote, p.performance).await;
@@ -206,6 +237,7 @@ pub async fn run(
     p: Profile,
     health: tokio::sync::watch::Sender<(&'static str, usize)>,
 ) -> Result<()> {
+    let ani = Engine::recovery().await?;
     let c = p.backend.build()?;
     let p = Arc::new(p);
     let mut tasks = JoinSet::new();
@@ -245,9 +277,9 @@ pub async fn run(
                     let _ = timeout(Duration::from_secs(1), ws.send(Message::text("fail"))).await;
                     continue;
                 }
-                let (p, c) = (p.clone(), c.clone());
+                let (p, c, ani) = (p.clone(), c.clone(), ani.clone());
                 tasks.spawn(async move {
-                    if let Err(err) = session(ws, m, p, c).await {
+                    if let Err(err) = session(ws, m, p, c, ani).await {
                         log_end(err);
                     }
                 });

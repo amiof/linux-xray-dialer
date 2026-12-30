@@ -199,6 +199,35 @@
           <button type="button" role="tab" id="configsTab" aria-controls="configs" aria-selected="false" tabindex="-1" data-text="configsTab"></button>
           <button type="button" role="tab" id="routeTab" aria-controls="routes" aria-selected="false" tabindex="-1" data-text="routeTitle"></button>
           <button type="button" role="tab" id="advancedTab" aria-controls="advanced" aria-selected="false" tabindex="-1" data-text="advancedTab"></button>
+          <button type="button" role="tab" id="aniTab" aria-controls="aniPanel" aria-selected="false" tabindex="-1">ANI</button>
+        </div>
+        <div id="aniPanel" role="tabpanel" aria-labelledby="aniTab" hidden>
+          <section>
+            <label class="row"><input type="checkbox" id="aniRecovery" disabled /><strong data-text="aniRecoveryLabel"></strong></label>
+            <small data-text="aniRecoveryHelp"></small>
+            <label class="row" id="recoveryUrgentRow"><input type="checkbox" id="aniRecoveryUrgent" disabled /><span data-text="aniRecoveryUrgentLabel"></span></label>
+            <p id="aniNotice" role="status"></p>
+          </section>
+          <section>
+            <strong data-text="aniDirectLabel"></strong>
+            <p data-text="aniDirectHelp"></p>
+            <fieldset id="aniFields" disabled>
+              <div class="row" dir="ltr">
+                <label>SOCKS5<input id="aniSocks" placeholder="127.0.0.1:1080" /></label>
+                <label>HTTP CONNECT<input id="aniHttp" placeholder="127.0.0.1:8080" /></label>
+              </div>
+              <small data-text="aniListenHelp"></small>
+              <label class="row"><input type="checkbox" id="aniDns" /><span data-text="aniDnsLabel"></span></label>
+              <label class="row"><input type="checkbox" id="aniAll" /><span data-text="aniAllLabel"></span></label>
+              <label class="row"><input type="checkbox" id="aniSplit" /><span data-text="aniSplitLabel"></span></label>
+              <label class="row" id="urgentRow"><input type="checkbox" id="aniUrgent" /><span data-text="aniUrgentLabel"></span></label>
+              <label for="aniHosts" data-text="aniHostLabel"></label>
+              <textarea rows="3" id="aniHosts" dir="ltr" spellcheck="false" placeholder="echo.test 127.0.0.1"></textarea>
+              <small data-text="aniHostHelp"></small>
+            </fieldset>
+            <button type="button" class="primary" id="aniToggle" disabled></button>
+          </section>
+          <div id="aniError" role="alert"></div>
         </div>
         <div id="configs" role="tabpanel" aria-labelledby="configsTab" hidden>
           <div class="row"><strong id="savedLinksTitle" data-text="savedLinks"></strong><button type="button" id="newLink" data-text="newLink"></button><button type="button" id="pasteLinks" data-text="pasteLinks"></button></div>

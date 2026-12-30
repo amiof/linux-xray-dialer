@@ -55,18 +55,41 @@ impl Backend {
         })
     }
 }
+#[derive(Debug)]
+pub struct Certificate;
+impl std::fmt::Display for Certificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TLS certificate validation failed")
+    }
+}
 impl Connector {
     pub async fn connect(&self, name: &str, tcp: impl Stream + 'static) -> Result<Box<dyn Stream>> {
         match self {
             #[cfg(unix)]
             Self::Open(c) => {
                 let mut s = SslStream::new(c.configure()?.into_ssl(name)?, tcp)?;
-                Pin::new(&mut s).connect().await?;
+                if let Err(e) = Pin::new(&mut s).connect().await {
+                    if s.ssl().verify_result() != openssl::x509::X509VerifyResult::OK {
+                        return Err(anyhow::Error::new(e).context(Certificate));
+                    }
+                    return Err(e.into());
+                }
                 Ok(Box::new(s))
             }
             Self::Rust(c) => Ok(Box::new(
                 c.connect(ServerName::try_from(name.to_owned())?, tcp)
-                    .await?,
+                    .await
+                    .map_err(|e| {
+                        if matches!(
+                            e.get_ref()
+                                .and_then(|x| x.downcast_ref::<tokio_rustls::rustls::Error>()),
+                            Some(tokio_rustls::rustls::Error::InvalidCertificate(_))
+                        ) {
+                            anyhow::Error::new(e).context(Certificate)
+                        } else {
+                            e.into()
+                        }
+                    })?,
             )),
         }
     }

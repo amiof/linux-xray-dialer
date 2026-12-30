@@ -1823,8 +1823,10 @@ dependencies = [
 name = "native-dialer-ui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "gtk",
  "rfd",
+ "serde",
  "serde_json",
  "sha2",
  "tauri",

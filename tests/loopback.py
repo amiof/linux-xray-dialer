@@ -47,7 +47,7 @@ def probe(_, hold=None):
             time.sleep(int(os.environ["HOLD_SECONDS"]))
         data = bytes(range(256)) * 128
         if bulk:
-            payload = data * 32
+            payload = data * 32 * int(os.getenv("MIB","1"))
             sender = threading.Thread(target=s.sendall, args=(payload,))
             sender.start()
             assert receive(s, len(payload)) == payload
@@ -107,6 +107,10 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
     ws = dict(
         network="ws", security="tls", wsSettings=dict(host="localhost", path="/test")
     )
+    xhttp = os.getenv("ANI_XHTTP") == "1"
+    if xhttp:
+        ws = dict(network="xhttp", security="tls",
+                  xhttpSettings=dict(host="localhost", path="/test", mode="packet-up"))
     server = dict(
         ws,
         tlsSettings=dict(
@@ -146,14 +150,16 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
         ),
     )
     launch([xray, "run", "-c", "server.json"])
-    if os.getenv("INSPECT_HELLO"):
+    reset = bool(os.getenv("ANI_RESET"))
+    if os.getenv("INSPECT_HELLO") or reset:
         from hello import observe
 
-        port = observe(stack, port)
+        port, reset_next = observe(stack, port, reset)
     os.mkdir("native-dialer", 0o700)
     save(
         "native-dialer/profile.json",
         dict(
+            xhttp=xhttp,
             performance=os.getenv("PERFORMANCE") == "1",
             backend=os.getenv("BACKEND", "openssl"),
             address=local,
@@ -168,6 +174,9 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
         ),
     )
     os.chmod("native-dialer/profile.json", 0o600)
+    if os.getenv("ANI_RECOVERY") or reset:
+        save("native-dialer/ani.json", dict(version=1, recovery=True,recovery_urgent=bool(os.getenv("ANI_OOB"))))
+        os.chmod("native-dialer/ani.json", 0o600)
     env = dict(XDG_CONFIG_HOME=root, SSL_CERT_FILE=os.path.abspath("cert"))
     if os.getenv("UNTRUSTED"):
         del env["SSL_CERT_FILE"]
@@ -182,9 +191,22 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
     # Keep the negative SOCKS negotiation test in the standard suite.
     if not bulk:
         with socket.create_connection((local, socks), timeout=3) as s:
-            s.sendall(b"\x05\x01\x00")
+            s.sendall(b"\x05\x01\x02")
             assert receive(s, 2) == b"\x05\xff"
-    if os.getenv("HOLD_CONNECTIONS"):
+    if reset:
+        cold=probe(0)
+        if os.getenv("ANI_BENCH"):
+            reset_next()
+            warm=probe(1)
+            print("reset_ms",cold,warm)
+        entries = json.loads(pathlib.Path("native-dialer/ani-state.json").read_text())["entries"]
+        strategy = "UrgentSni" if os.getenv("ANI_OOB") else "FirstWrite"
+        assert any(strategy in k and v["ok"] == (2 if os.getenv("ANI_BENCH") else 1) for k, v in entries.items()), entries
+        print("Recovered after one TLS reset")
+    elif xhttp:
+        probe(0)
+        print("XHTTP upload and download verified")
+    elif os.getenv("HOLD_CONNECTIONS"):
 
         def status():
             return sp.check_output(
@@ -238,7 +260,7 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
             raise AssertionError("untrusted connection succeeded")
     else:
         start = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(int(os.getenv("CLIENTS","4"))) as pool:
             times = list(pool.map(probe, range(16)))
         stat = pathlib.Path(f"/proc/{p.pid}/stat").read_text().split()
         rss = (
@@ -258,7 +280,7 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
             "median ms",
             statistics.median(times),
             "MiB/s",
-            16 / (time.monotonic() - start),
+            16 * int(os.getenv("MIB","1")) / (time.monotonic() - start),
         )
     sp.run([binary, "stop"], env=dict(os.environ, **env), check=True, stdout=sp.DEVNULL)
     assert p.wait(timeout=5) == 0

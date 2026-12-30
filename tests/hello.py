@@ -5,6 +5,7 @@ import socketserver
 import subprocess
 import threading
 import select
+import struct
 
 
 def inspect(record, server=False):
@@ -44,11 +45,17 @@ def inspect(record, server=False):
         print(name, value, flush=True)
 
 
-def observe(stack, port):
+def observe(stack, port, reset=False):
     seen = threading.Event()
 
     class Proxy(socketserver.BaseRequestHandler):
         def handle(self):
+            if reset and not seen.is_set():
+                seen.set()
+                assert self.request.recv(1) == b"\x16"
+                self.request.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                self.request.close()
+                return
             with socket.create_connection(("127.0.0.1", port)) as upstream:
                 if not seen.is_set():
                     seen.set()
@@ -77,4 +84,4 @@ def observe(stack, port):
     )
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     stack.callback(proxy.shutdown)
-    return proxy.server_address[1]
+    return proxy.server_address[1], seen.clear

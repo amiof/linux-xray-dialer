@@ -4,6 +4,37 @@ Rust CLI for VLESS over WebSocket or XHTTP with TLS through a CDN on Linux and W
 
 XHTTP links use the same local Xray Browser Dialer channel. Use `type=xhttp&security=tls&mode=packet-up`. Omitted mode and `auto` select packet-up. The dialer connects to the link address, verifies the explicit SNI (falling back to Host), and streams GET downloads and separate POST uploads over HTTP/1.1. Each request opens a fresh TLS connection. URL-encoded JSON in `extra` is forwarded to Xray, including padding, headers, packet sizing and XMUX options. The installed core determines which options it recognizes. XMUX does not pool the dialer’s HTTP/1.1 connections. Separate download endpoints, stream modes and REALITY are unsupported.
 
+## Adaptive Network Intelligence on Linux
+
+See the [phase two audit and measurements](docs/adaptive-network/phase-two.md). In Settings → ANI, Linux users can select **Linux TCP urgent data at SNI (OOB)** instead of TLS record splitting. Stop Direct before changing modes and start it again. The file option is `direct.urgent_sni`. It defaults off and requires `split_hello` false. It can fail with peers that deliver urgent data inline. Disable it if a site regresses. The Direct proxy remains TCP-only.
+
+ANI is optional. Build with current stable Rust and the existing OpenSSL development prerequisites. The only new direct dependency is httparse, already in the lockfile through Hyper. It parses bounded CONNECT headers without consuming tunnel data.
+
+```sh
+cargo build --locked --release
+bin=target/release/native-dialer
+dir="$("$bin" init)"
+```
+
+**Desktop controls.** Open Settings → ANI. Automatic Xray recovery saves immediately for all profiles. Restart an active connection to apply the change. To use Direct Access, enter one trusted host per line followed by optional space-separated IPs. Enable system DNS for unpinned names. Save and start launches a separate local proxy without requiring a VLESS link. Stop it from the same tab. Closing the application stops the proxy it launched and leaves its settings saved.
+
+**Recovery only via CLI.** Create a private file named `ani.json` in the printed configuration directory, normally `~/.config/native-dialer`. Set mode 0600. The minimal content is `{"version":1,"recovery":true}`. Restart the existing agent or reconnect from the desktop. This also applies to profiles selected with `--config`. Native WS and XHTTP try the existing settings first. A transient failure can trigger one retry before application data. Xray-managed ECH or pinned TLS stays under Xray control. Optional `recovery_dns_fallback` maps an exact server name to a list of trusted IPs used only after system resolution fails. TLS verification stays enabled.
+
+**Standalone Direct Access.** No VLESS profile, Xray executable, TUN or root privilege is needed. The [example](docs/adaptive-network/ani.example.json) allows only echo.test mapped to loopback. Install it in a fresh directory or merge its direct object into an existing sidecar.
+
+```sh
+if [ ! -e "$dir/ani.json" ]; then
+  install -m 600 docs/adaptive-network/ani.example.json "$dir/ani.json"
+fi
+"$bin" direct
+```
+
+Use SOCKS5 with remote hostname resolution on 127.0.0.1 port 1080 or HTTP CONNECT on port 8080. Omit either listener to disable it. Listeners must be distinct loopback endpoints on ports 1024 or higher. Each lowercase hosts key permits all TCP ports on that host. Replace the sample with destinations you trust. Nonempty lists pin up to eight IPv4 or IPv6 addresses. With system_dns true, an empty list selects the system resolver. With false, use literal IPs or explicit mappings. No implicit public resolver is contacted. Applications doing their own lookups can still expose names. Other local users can access the unauthenticated listeners. Avoid sensitive internal destinations on shared machines.
+
+In Settings → ANI, enable **Allow all public domains** to use system DNS for unlisted names. Explicit mappings still take priority. Unlisted IP literals and local or private DNS answers stay blocked. Use SOCKS5 remote DNS or HTTP CONNECT with hostnames. The optional **Split the TLS ClientHello** setting reframes a complete initial handshake record within the first 8 KiB into two records before forwarding. It adds a 5 ms delay and leaves TLS validation with the client. This applies on the first attempt and does not guarantee TCP segmentation. Stop and start Direct after changes. Both options default off in existing files and use direct.all_domains and direct.split_hello.
+
+Direct relays bytes without decrypting TLS. It provides no remote exit node and cannot guarantee access to a blocked site. Stop with Ctrl-C or SIGTERM. Remove direct to disable the command, set recovery to false to disable retries, or move ani.json aside and restart both processes. Unknown settings or versions fail startup. Check stderr or agent logs for stage, status and suggested checks. If startup fails, check permissions, port conflicts and JSON syntax. State and troubleshooting details are in the [architecture and test report](docs/adaptive-network/architecture.md) and [research audit](docs/adaptive-network/research.md).
+
 ## Quick start with the desktop app
 
 1. Extract the x64 archive for your OS. Keep the CLI and the UI together, including WebView2Loader.dll on Windows. Launch `native-dialer-ui` or `native-dialer-ui.exe`.

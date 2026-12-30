@@ -1,4 +1,20 @@
 const messages = {
+  aniRecoveryUrgentLabel: ["استفاده از OOB در تلاش دوم TLS روی لینوکس (با Fragment خاموش)", "Use OOB on TLS retry on Linux (Fragment must be off)"],
+  aniRecoveryLabel: ["بازیابی خودکار اتصال Xray", "Automatic Xray recovery"],
+  aniRecoveryHelp: ["برای همهٔ کانفیگ‌ها. اگر اتصال عادی با خطای قابل بازیابی روبه‌رو شود، یک بار دیگر تلاش می‌کند. تغییرات خودکار ذخیره می‌شوند.", "Applies to all profiles. Retry once after a recoverable setup failure. Changes save automatically."],
+  aniReconnect: ["ذخیره شد. برای اعمال تغییر، اتصال Xray را دوباره راه‌اندازی کنید.", "Saved. Restart your Xray connection to apply."],
+  aniDirectLabel: ["دسترسی مستقیم بدون Xray", "Direct Access without Xray"],
+  aniDirectHelp: ["پروکسی محلی بدون رمز است و با خروج از برنامه متوقف می‌شود. فقط مقصدهای مورد اعتماد را وارد کنید.", "The local proxy has no authentication and stops when the app exits. Allow only trusted destinations."],
+  aniListenHelp: ["آدرس محلی و پورت ۱۰۲۴ یا بالاتر. برای غیرفعال کردن هر پروتکل، کادر آن را خالی بگذارید.", "Use loopback and port 1024 or higher. Leave a listener blank to disable it."],
+  aniAllLabel: ["اجازه به همهٔ دامنه‌های عمومی", "Allow all public domains"],
+  aniUrgentLabel: ["روش TCP فوری روی SNI در لینوکس (OOB)", "Linux TCP urgent data at SNI (OOB)"],
+  aniSplitLabel: ["تقسیم پیام اولیهٔ TLS برای کاهش اختلال DPI", "Split the TLS ClientHello across records"],
+  aniDnsLabel: ["استفاده از DNS سیستم برای نام‌های بدون IP", "Use system DNS for names without an IP"],
+  aniHostLabel: ["مقصدهای مجاز", "Allowed destinations"],
+  aniHostHelp: ["هر خط یک دامنه یا IP. آدرس‌های ثابت را با فاصله بعد از دامنه بنویسید. همهٔ پورت‌های مقصد مجاز خواهند بود.", "One host per line. Separate optional fixed IP addresses with spaces. All destination ports are allowed."],
+  aniInvalid: ["حداقل یک مقصد و یک آدرس شنود وارد کنید. نام مقصدها نباید تکراری باشد.", "Enter a listener and at least one destination. Use each host only once."],
+  aniStart: ["ذخیره و شروع دسترسی مستقیم", "Save and start Direct Access"],
+  aniStop: ["توقف دسترسی مستقیم", "Stop Direct Access"],
   advancedTab: ["پیشرفته", "Advanced"],
   performanceHelp: ["دانلود WebSocket را با بافر بزرگ‌تر و ارسال گروهی بهینه می‌کند. مصرف حافظه بیشتر می‌شود. روی XHTTP اثری ندارد.", "Batch WebSocket downloads with larger buffers. Uses more memory. No effect on XHTTP."],
   fragmentHelp: ["ارسال اولیهٔ TLS را به قطعات کوچک‌تر تقسیم می‌کند. فاصلهٔ بیشتر می‌تواند اتصال را کند کند.", "Split the first TLS write into smaller chunks. Longer intervals can slow connection setup."],
@@ -811,9 +827,82 @@ function syncAdvanced() {
 }
 $("advanced").oninput = syncAdvanced;
 $("resetAdvanced").onclick = () => loadAdvanced({fragment:{enabled:$("fragment").checked}, mux:{enabled:$("mux").checked}});
-const settingsTabs = [$("connectionTab"), $("configsTab"), $("routeTab"), $("advancedTab")];
+let encryptedDns;
+let aniBusy = false, aniRunning = false, aniLoaded = false;
+function renderAni() {
+  $("aniRecovery").disabled = $("aniToggle").disabled = aniBusy || !aniLoaded;
+  $("aniRecoveryUrgent").disabled = aniBusy || !aniLoaded || !$("aniRecovery").checked;
+  $("aniFields").disabled = aniBusy || !aniLoaded || aniRunning;
+  $("aniToggle").textContent = tr(aniRunning ? "aniStop" : "aniStart");
+}
+function directSettings() {
+  const hosts = Object.create(null);
+  for (const line of $("aniHosts").value.split("\n")) {
+    if (!line.trim()) continue;
+    const [host, ...ips] = line.trim().toLowerCase().split(/\s+/);
+    if (Object.hasOwn(hosts, host)) throw tr("aniInvalid");
+    hosts[host] = ips;
+  }
+  const socks5 = $("aniSocks").value.trim() || null;
+  const http_connect = $("aniHttp").value.trim() || null;
+  if ((!$("aniAll").checked && !Object.keys(hosts).length) || !(socks5 || http_connect)) throw tr("aniInvalid");
+  return { socks5, http_connect, hosts, encrypted_dns: encryptedDns, all_domains: $("aniAll").checked, split_hello: $("aniSplit").checked, urgent_sni: $("aniUrgent").checked, system_dns: $("aniDns").checked };
+}
+async function aniAction(action) {
+  if (aniBusy) return;
+  aniBusy = true;
+  if (action === "ani") aniLoaded = false;
+  renderAni();
+  $("aniError").textContent = "";
+  $("aniNotice").textContent = "";
+  try {
+    const data = action === "aniStart" ? directSettings() :
+      action.startsWith("aniRecovery") ? $(action).checked : null;
+    const result = await command(action, data);
+    aniRunning = result.running;
+    if (action === "ani") {
+      const d = result.config.direct;
+      $("aniRecovery").checked = result.config.recovery;
+      $("recoveryUrgentRow").hidden = selected.windows;
+      $("aniRecoveryUrgent").checked = !!result.config.recovery_urgent;
+      $("aniSocks").value = d ? d.socks5 || "" : "127.0.0.1:1080";
+      $("aniHttp").value = d ? d.http_connect || "" : "127.0.0.1:8080";
+      encryptedDns = d?.encrypted_dns;
+      $("aniDns").checked = !!d?.system_dns;
+      $("aniAll").checked = !!d?.all_domains;
+      $("aniSplit").checked = !!d?.split_hello;
+      $("urgentRow").hidden = selected.windows;
+      $("aniUrgent").checked = !!d?.urgent_sni;
+      $("aniDns").disabled = !!encryptedDns || $("aniAll").checked;
+      $("aniHosts").value = Object.entries(d?.hosts || {}).map(([host, ips]) => [host, ...ips].join(" ")).join("\n");
+      aniLoaded = true;
+    } else if (action.startsWith("aniRecovery")) {
+      $("aniNotice").textContent = tr(running ? "aniReconnect" : "saved");
+    }
+  } catch (e) {
+    if (action.startsWith("aniRecovery")) $(action).checked = !$(action).checked;
+    $("aniError").textContent = String(e);
+  } finally {
+    aniBusy = false;
+    renderAni();
+  }
+}
+$("aniUrgent").onchange = () => { if ($("aniUrgent").checked) $("aniSplit").checked = false; };
+$("aniSplit").onchange = () => { if ($("aniSplit").checked) $("aniUrgent").checked = false; };
+$("aniAll").onchange = () => {
+  $("aniDns").disabled = !!encryptedDns || $("aniAll").checked;
+  if (!encryptedDns && $("aniAll").checked) $("aniDns").checked = true;
+};
+$("aniRecoveryUrgent").onchange = () => aniAction("aniRecoveryUrgent");
+$("aniRecovery").onchange = () => aniAction("aniRecovery");
+$("aniToggle").onclick = () => aniAction(aniRunning ? "aniStop" : "aniStart");
+$("aniPanel").onkeydown = event => {
+  if (event.key === "Enter" && event.target.tagName === "INPUT") event.preventDefault();
+};
+const settingsTabs = [$("connectionTab"), $("configsTab"), $("routeTab"), $("advancedTab"), $("aniTab")];
 function showTab(active) {
-  $("save").hidden = active === $("configsTab");
+  $("save").hidden = active === $("configsTab") || active === $("aniTab");
+  if (active === $("aniTab")) aniAction("ani");
   if (active === $("configsTab")) loadLinks();
   for (const tab of settingsTabs) {
     tab.setAttribute("aria-selected", String(tab === active));
@@ -867,7 +956,7 @@ async function updateGeo() {
 $("updateGeo").onclick = updateGeo;
 $("form").onsubmit = (e) => {
   e.preventDefault();
-  if (busy || !$("configs").hidden) return;
+  if (busy || !$("configs").hidden || !$("aniPanel").hidden) return;
   if (!$("vless").value) {
     showTab($("configsTab"));
     $("problem").textContent = tr("chooseLink");
@@ -1260,6 +1349,7 @@ function applyLanguage(next) {
   $("xray").placeholder = tr("executable");
   $("pause").textContent = tr(paused ? "resume" : "pause");
   if ($("settings").open) syncMode();
+  renderAni();
   if (!$("configs").hidden) renderLinks();
   displayDownload();
   if (noticeKey) notice(tr(noticeKey), noticeKey);

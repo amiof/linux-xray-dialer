@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+httparse = "1"
+hickory-resolver = { version="0.26.4", default-features=false, features=["tokio","https-ring","tls-ring","webpki-roots"] }
 hyper = { version="1", features=["client","http1"] }
 hyper-util = { version="0.1", features=["tokio"] }
 http-body-util = "0.1"

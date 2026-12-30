@@ -1,3 +1,4 @@
+mod ani;
 mod config;
 mod dialer;
 mod geodata;
@@ -80,6 +81,14 @@ async fn main() -> Result<()> {
         manager::serve(&dir, profile()?, true).await?;
     }
     match cmd.as_str() {
+        "direct" => {
+            let desktop = args.next();
+            ensure!(
+                matches!(desktop.as_deref(), None | Some("--desktop")) && args.next().is_none(),
+                "unexpected direct option"
+            );
+            ani::serve(desktop.is_some()).await?
+        }
         "metrics" | "dashboard" => println!(
             "{}",
             manager::request(&dir, if cmd == "dashboard" { b'r' } else { b'm' })
@@ -135,7 +144,7 @@ async fn main() -> Result<()> {
             }
         }
         _ => println!(
-            "native-dialer init | configure [--browser-link FILE] | validate [--config FILE] | start [--config FILE] | stop | restart [--config FILE] | status | logs | dial PORT | benchmark"
+            "native-dialer init | direct | configure [--browser-link FILE] | validate [--config FILE] | start [--config FILE] | stop | restart [--config FILE] | status | logs | dial PORT | benchmark"
         ),
     }
     Ok(())

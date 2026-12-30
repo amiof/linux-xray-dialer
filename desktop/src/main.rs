@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod ani;
 mod categories;
 mod download;
 #[cfg(windows)]
@@ -20,6 +21,7 @@ struct App {
     dir: PathBuf,
     selected: Mutex<PathBuf>,
     resume: Mutex<Option<String>>,
+    direct: std::sync::Arc<Mutex<Option<std::process::Child>>>,
 }
 fn cli(action: &str, file: Option<&Path>) -> Result<String, String> {
     let exe = std::env::current_exe()
@@ -193,6 +195,16 @@ fn remember(path: &Path, core: &str, exe: &Value) -> Result<(), String> {
 async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>) -> Reply {
     let mut path = app.selected.lock().map_err(err)?.clone();
     match action.as_str() {
+        "ani" | "aniRecovery" | "aniRecoveryUrgent" | "aniStart" | "aniStop" => {
+            let dir = app.dir.clone();
+            let direct = app.direct.clone();
+            return tauri::async_runtime::spawn_blocking(move || {
+                let mut child = direct.lock().map_err(err)?;
+                ani::control(&dir, &mut child, &action, data.unwrap_or_default())
+            })
+            .await
+            .map_err(err)?;
+        }
         #[cfg(target_os = "linux")]
         "dnsStatus" => {
             let custom = data.and_then(|v| v.as_bool()).unwrap_or(false);
@@ -539,6 +551,7 @@ fn main() {
     tauri::Builder::default()
         .manage(App {
             dir,
+            direct: Default::default(),
             selected: Mutex::new(selected),
             resume: Mutex::new(resume),
         })

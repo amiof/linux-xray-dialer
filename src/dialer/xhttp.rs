@@ -84,6 +84,7 @@ pub(super) async fn session(
     m: Message,
     p: &Profile,
     c: &tls::Connector,
+    ani: Option<&Engine>,
 ) -> Result<()> {
     let (req, get) = match parse(m, p) {
         Ok(v) => v,
@@ -106,11 +107,24 @@ pub(super) async fn session(
     };
     let size = body.len();
     let exchange = async {
-        let io = TokioIo::new(transport(p, c).await?);
-        let (mut tx, conn) = http1::handshake(io).await?;
+        let io = TokioIo::new(transport(p, c, ani).await?);
+        let classify = |e: hyper::Error| {
+            if ani.is_some() {
+                recovery::transport(e)
+            } else {
+                e.into()
+            }
+        };
+        let (mut tx, conn) = http1::handshake(io).await.map_err(classify)?;
         let driver = tokio::spawn(conn);
         let guard = Driver(driver);
-        let response = tx.send_request(req.map(|_| Full::new(body))).await?;
+        let response = tx
+            .send_request(req.map(|_| Full::new(body)))
+            .await
+            .map_err(classify)?;
+        if ani.is_some() && !response.status().is_success() {
+            return Err(recovery::http(response.status()));
+        }
         ensure!(
             response.status().is_success(),
             "XHTTP status {}",
@@ -118,7 +132,13 @@ pub(super) async fn session(
         );
         Ok::<_, anyhow::Error>((response.into_body(), guard))
     };
-    let response = timeout(WAIT, exchange).await;
+    let response = timeout(WAIT, exchange).await.map_err(|e| {
+        if ani.is_some() {
+            recovery::timeout(e)
+        } else {
+            e.into()
+        }
+    });
     if !get {
         let ok = matches!(response, Ok(Ok(_)));
         ws.send(Message::text(if ok { "ok" } else { "fail" }))
