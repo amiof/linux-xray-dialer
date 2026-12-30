@@ -34,8 +34,15 @@ const messages = {
   matchKind: ["نوع مقصد", "Match type"],
   routeAction: ["مسیر", "Action"],
   domains: ["دامنه و زیردامنه", "Domain and subdomains"],
-  viaProxy: ["پروکسی", "Proxy"],
-  direct: ["مستقیم", "Direct"],
+  application: ["برنامه", "Application"],
+  chooseApp: ["انتخاب فایل اجرایی", "Browse for executable"],
+  appList: ["فهرست برنامه‌ها", "Application list"],
+  searchApp: ["جستجوی برنامه یا مسیر", "Search application or path"],
+  noApps: ["برنامه‌ای پیدا نشد", "No matching applications"],
+  loadingApps: ["در حال دریافت فهرست برنامه‌ها…", "Loading applications…"],
+  appHint: ["فایل اجرایی را انتخاب کنید یا در هر خط نام یک برنامه را بنویسید. برای کل سیستم از TUN با موتور Xray استفاده کنید. در حالت Proxy فقط ترافیک ارسالی به پروکسی بررسی می‌شود.", "Choose an executable or enter one executable name per line. Use Xray TUN for system-wide routing. Proxy mode only sees connections sent to the proxy."],
+  viaProxy: ["از طریق VPN", "Via VPN"],
+  direct: ["مستقیم (بدون VPN)", "Direct (no VPN)"],
   block: ["مسدود", "Block"],
   moveUp: ["اولویت بالاتر", "Move up"],
   moveDown: ["اولویت پایین‌تر", "Move down"],
@@ -497,27 +504,34 @@ function setupCategories(row, kind, values) {
   const search = picker.querySelector("input");
   const list = picker.querySelector(".categoryList");
   let categories = [];
+  const isApp = () => kind.value === "process";
+  const basename = path => path.split(/[\\/]/).pop();
+  const entries = () => isApp()
+    ? values.value.split("\n").map(v => v.trim()).filter(Boolean)
+    : values.value.split(/[\s,،]+/).filter(Boolean);
+  const normalize = value => isApp() && !selected?.windows ? value : value.toLowerCase();
   function render() {
     const query = search.value.trim().toLowerCase();
-    const selected = new Set(values.value.toLowerCase().split(/[\s,،]+/));
+    const chosen = new Set(entries().map(normalize));
     const items = document.createDocumentFragment();
     for (const name of categories) {
-      if (!name.includes(query)) continue;
+      if (!name.toLowerCase().includes(query)) continue;
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = name;
-      button.setAttribute("aria-pressed", String(selected.has(name)));
+      button.dataset.value = name;
+      button.textContent = isApp() ? basename(name) + " — " + name : name;
+      button.setAttribute("aria-pressed", String(chosen.has(normalize(name))));
       items.append(button);
     }
-    list.replaceChildren(items.childElementCount ? items : tr("noCategories"));
+    list.replaceChildren(items.childElementCount ? items : tr(isApp() ? "noApps" : "noCategories"));
   }
   list.onclick = event => {
     const button = event.target.closest("button");
     if (!button) return;
-    const name = button.textContent;
-    const items = values.value.split(/[\s,،]+/).filter(Boolean);
+    const name = button.dataset.value;
+    const items = entries();
     const add = button.getAttribute("aria-pressed") !== "true";
-    values.value = (add ? [...items, name] : items.filter(v => v.toLowerCase() !== name)).join("\n");
+    values.value = (add ? [...items, name] : items.filter(v => normalize(v) !== normalize(name))).join("\n");
     button.setAttribute("aria-pressed", String(add));
   };
   search.oninput = render;
@@ -531,17 +545,19 @@ function setupCategories(row, kind, values) {
   picker.ontoggle = async () => {
     if (!picker.open) return;
     search.value = "";
-    search.placeholder = tr("searchCategory");
+    search.placeholder = tr(search.dataset.label);
     search.disabled = true;
-    list.textContent = tr("loadingCategories");
+    list.textContent = tr(isApp() ? "loadingApps" : "loadingCategories");
     const source = { kind: kind.value, assets: $("assets").value.trim(), xray: $("xray").value.trim() };
-    const key = JSON.stringify(source);
-    if (!categoryCache.has(key)) categoryCache.set(key, command("categories", source));
+    const key = isApp() ? picker : JSON.stringify(source);
+    if (isApp()) categoryCache.set(key, command("applications"));
+    else if (!categoryCache.has(key)) categoryCache.set(key, command("categories", source));
     const pending = categoryCache.get(key);
     try {
       const names = await pending;
       if (!picker.open || categoryCache.get(key) !== pending || kind.value !== source.kind) return;
-      categories = names;
+      if (isApp()) categoryCache.delete(key);
+      categories = isApp() ? names.sort((a, b) => basename(a).localeCompare(basename(b))) : names;
       render();
       search.disabled = false;
       search.focus();
@@ -567,10 +583,37 @@ function addRule(rule = { kind: "domain", action: "direct", values: [] }) {
   action.value = rule.action;
   values.value = rule.values.join("\n");
   const picker = setupCategories(row, kind, values);
+  const apps = row.querySelector(".appPicker");
+  apps.querySelector("button").onclick = async () => {
+    try {
+      const path = await command("browseApp");
+      if (!path || kind.value !== "process") return;
+      const paths = new Set(values.value.split("\n").filter(Boolean));
+      paths.add(path);
+      values.value = [...paths].join("\n");
+      values.oninput();
+    } catch (error) {
+      $("problem").textContent = String(error);
+    }
+  };
   kind.onchange = () => {
+    const process = kind.value === "process";
+    apps.hidden = !process;
+    const block = action.querySelector('[value="block"]');
+    block.disabled = block.hidden = process;
+    if (process && action.value === "block") action.value = "vpn";
+    values.dataset.label = process ? "application" : "targets";
+    values.setAttribute("aria-label", tr(values.dataset.label));
     picker.open = false;
-    picker.hidden = !["geosite", "geoip"].includes(kind.value);
+    picker.hidden = !process && !["geosite", "geoip"].includes(kind.value);
+    const summary = picker.querySelector("summary");
+    summary.dataset.text = process ? "appList" : "chooseCategory";
+    summary.textContent = tr(summary.dataset.text);
+    const search = picker.querySelector("input");
+    search.dataset.label = process ? "searchApp" : "searchCategory";
+    search.setAttribute("aria-label", tr(search.dataset.label));
     values.placeholder = {
+      process: selected?.windows ? "firefox.exe" : "firefox",
       domain: "example.com", geosite: "google", geoip: "ir", ip: "192.168.0.0/16",
     }[kind.value];
   };
@@ -837,7 +880,10 @@ function formValues() {
       assets: $("assets").value.trim() || null,
       rules: Array.from($("rules").children, row => {
         const [kind, action] = row.querySelectorAll("select");
-        const values = row.querySelector("textarea").value.trim().split(/[\s,،]+/).filter(Boolean);
+        const input = row.querySelector("textarea").value;
+        const values = kind.value === "process"
+          ? input.split("\n").map(line => line.trim()).filter(Boolean)
+          : input.split(/[\s,،]+/).filter(Boolean);
         return { kind: kind.value, action: action.value, values };
       }),
     },

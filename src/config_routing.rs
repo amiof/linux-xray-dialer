@@ -1,4 +1,4 @@
-use super::{Mode, Profile};
+use super::{Mode, Profile, TunEngine};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -80,6 +80,16 @@ impl Profile {
             );
         }
         for (index, rule) in routes.rules.iter().enumerate() {
+            if rule.kind == "process" {
+                ensure!(
+                    self.mode != Mode::Tun || self.tun_engine == TunEngine::Xray,
+                    "Application rules require the Xray engine in TUN mode"
+                );
+                ensure!(
+                    rule.action != "block",
+                    "Choose VPN or Direct for applications"
+                );
+            }
             ensure!(
                 matches!(rule.action.as_str(), "direct" | "block" | "vpn")
                     && !rule.values.is_empty()
@@ -87,6 +97,11 @@ impl Profile {
                         !v.is_empty()
                             && match rule.kind.as_str() {
                                 "ip" => valid_network(v),
+                                "process" => {
+                                    !v.trim().is_empty()
+                                        && !v.ends_with(['/', '\\'])
+                                        && !v.chars().any(char::is_control)
+                                }
                                 "domain" => {
                                     v.len() <= 253
                                         && v.split('.').all(|label| {
@@ -138,16 +153,16 @@ impl Profile {
         }
         let rules = config["routing"]["rules"].as_array_mut().unwrap();
         for rule in &routes.rules {
-            let field = if matches!(rule.kind.as_str(), "ip" | "geoip") {
-                "ip"
-            } else {
-                "domain"
+            let field = match rule.kind.as_str() {
+                "process" => "process",
+                "ip" | "geoip" => "ip",
+                _ => "domain",
             };
             let values: Vec<_> = rule
                 .values
                 .iter()
                 .map(|v| {
-                    if rule.kind == "ip" {
+                    if matches!(rule.kind.as_str(), "ip" | "process") {
                         v.clone()
                     } else {
                         format!("{}:{v}", rule.kind)
@@ -192,5 +207,28 @@ fn routes_follow_dns_and_preserve_priority() {
     assert_eq!(rules[3]["ip"][0], "geoip:ir");
     assert_eq!(rules[4]["ip"][0], "10.0.0.0/8");
     file["routing"]["rules"][3]["values"][0] = json!("10.0.0.0/33");
+    assert!(load(&file).is_err());
+}
+
+#[test]
+fn application_routes_preserve_paths_and_require_original_process() {
+    let mut file: Value = serde_json::from_str(include_str!("../config.example.json")).unwrap();
+    file["xray"] = json!(std::env::current_exe().unwrap());
+    file["routing"] = json!({"rules":[
+        {"kind":"process","values":["/opt/My App/app"],"action":"direct"},
+        {"kind":"process","values":["firefox"],"action":"vpn"}
+    ]});
+    let load = |v: &Value| super::from_file(&serde_json::to_vec(v).unwrap());
+    let cfg = load(&file).unwrap().generated();
+    let rules = &cfg["routing"]["rules"];
+    assert_eq!(rules[0]["process"][0], "/opt/My App/app");
+    assert_eq!(rules[0]["outboundTag"], "direct");
+    assert_eq!(rules[1]["process"][0], "firefox");
+    assert_eq!(rules[1]["outboundTag"], "vpn");
+    file["mode"] = json!("tun");
+    assert!(load(&file).is_err());
+    file["tun_engine"] = json!("xray");
+    assert!(load(&file).is_ok());
+    file["routing"]["rules"][0]["values"][0] = json!("self/");
     assert!(load(&file).is_err());
 }

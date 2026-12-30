@@ -277,6 +277,11 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
             write_json(&app.dir.join("last-file.json"), &json!(path))?;
             return Ok(installed);
         }
+        "applications" => {
+            return tauri::async_runtime::spawn_blocking(applications)
+                .await
+                .map_err(err)?;
+        }
         "categories" => {
             let dir = app.dir.clone();
             let data = data.ok_or("Missing category source")?;
@@ -332,6 +337,16 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
                     .await
                     .map(|p| p.path().to_owned())
             ));
+        }
+        "browseApp" => {
+            let Some(file) = rfd::AsyncFileDialog::new().pick_file().await else {
+                return Ok(Value::Null);
+            };
+            #[cfg(unix)]
+            let path = file.path().canonicalize().map_err(err)?;
+            #[cfg(windows)]
+            let path = file.path();
+            return Ok(json!(path.to_str().ok_or("Invalid application path")?));
         }
         "browse" => {
             return Ok(json!(
@@ -568,4 +583,76 @@ mod tests {
         assert_eq!(saved["sing_box"], "/helper");
         assert_eq!(saved["vless"], "private-link");
     }
+}
+
+fn applications() -> Reply {
+    let mut paths = std::collections::BTreeSet::new();
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::gio::{AppInfo, prelude::AppInfoExt};
+        for app in AppInfo::all().into_iter().filter(|app| app.should_show()) {
+            if let Some(path) = gtk::glib::find_program_in_path(app.executable())
+                .and_then(|p| p.canonicalize().ok())
+            {
+                if !matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some("env" | "flatpak" | "snap" | "bash" | "sh" | "dash")
+                ) {
+                    paths.insert(path);
+                }
+            }
+        }
+        for entry in fs::read_dir("/proc").map_err(err)?.flatten() {
+            if entry.file_name().to_string_lossy().parse::<u32>().is_ok() {
+                if let Ok(path) = fs::read_link(entry.path().join("exe")) {
+                    if path.is_file() {
+                        paths.insert(path);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let output = Command::new(PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+            .creation_flags(0x08000000)
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"[Console]::OutputEncoding=[Text.Encoding]::UTF8
+$p = (Get-Process).Path
+$s = New-Object -ComObject WScript.Shell
+foreach ($dir in 'Programs','CommonPrograms') {
+ Get-ChildItem ([Environment]::GetFolderPath($dir)) -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { $s.CreateShortcut($_.FullName).TargetPath }
+}
+$p"#]).output().map_err(err)?;
+        if !output.status.success() {
+            return Err("Cannot list applications".into());
+        }
+        paths.extend(
+            String::from_utf8(output.stdout)
+                .map_err(err)?
+                .lines()
+                .filter(|s| s.to_ascii_lowercase().ends_with(".exe"))
+                .map(PathBuf::from),
+        );
+    }
+    Ok(json!(
+        paths
+            .iter()
+            .filter_map(|p| p.to_str())
+            .filter(|s| !s.chars().any(char::is_control))
+            .collect::<Vec<_>>()
+    ))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn applications_include_current_executable() {
+    assert!(
+        applications()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .contains(&json!(std::env::current_exe().unwrap()))
+    );
 }
