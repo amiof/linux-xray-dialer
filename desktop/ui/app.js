@@ -9,6 +9,9 @@ const messages = {
   udpStreams: ["جریان‌های هم‌زمان XUDP", "XUDP concurrency"],
   resetAdvanced: ["بازنشانی مقادیر پیش‌فرض", "Reset values to defaults"],
   configsTab: ["کانفیگ‌ها", "Configs"],
+  configName: ["نام کانفیگ", "Config name"],
+  configType: ["نوع", "Type"],
+  configActions: ["عملیات", "Actions"],
   savedLinks: ["کانفیگ‌های ذخیره‌شده", "Saved configs"],
   pasteLinks: ["ورود از کلیپ‌بورد", "Import from clipboard"],
   switchHint: ["انتخاب، لینک را با تنظیمات فعلی ذخیره می‌کند و اتصال را شروع یا راه‌اندازی مجدد می‌کند.", "Selecting a link saves the current settings and starts or restarts the connection."],
@@ -131,12 +134,15 @@ const messages = {
   restart: ["↻ راه‌اندازی مجدد", "↻ Restart"],
   start: ["شروع اتصال", "Start"],
   connection: ["اتصال فعال", "Active connection"],
+  sessionTotals: ["حجم مصرف این اتصال", "Session totals"],
   traffic: ["ترافیک زنده", "Live traffic"],
   period: ["۶۰ ثانیهٔ اخیر", "Last 60 seconds"],
   download: ["↓ دانلود", "↓ Download"],
   upload: ["↑ آپلود", "↑ Upload"],
   requests: ["درخواست‌ها", "Requests"],
   restartLogs: ["برای نمایش درخواست‌ها اتصال را دوباره راه‌اندازی کنید.", "Restart the connection to see requests."],
+  logTitle: ["لاگ‌ها", "Logs"],
+  resizeLogs: ["تغییر ارتفاع لاگ‌ها", "Resize log drawer"],
   events: ["رویدادها", "Events"],
   order: ["جدیدترین ابتدا", "Newest first"],
   pause: ["مکث", "Pause"],
@@ -392,7 +398,7 @@ function render(m) {
   for (const key of ["down", "up"]) {
     point[key] = valid ? Math.max(0, (m[key] - previous[key]) / elapsed) : 0;
     $(key).textContent = valid ? size(point[key]) + "/s" : "—";
-    $(key + "Total").textContent = c ? size(m[key]) : "";
+    $(key + "Total").textContent = c ? size(m[key]) : "—";
   }
   if (c) samples.push(point);
   samples = samples.filter((s) => point.time - s.time <= 60000);
@@ -1000,19 +1006,20 @@ function renderLinks() {
   for (const link of items) {
     let info;
     try { info = linkInfo(link); } catch { continue; }
-    const row = document.createElement("div");
-    row.className = "row configRow";
+    const row = list.insertRow();
+    const name = row.insertCell();
     const title = document.createElement("bdi");
-    title.textContent = info.name;
-    const type = document.createElement("small");
-    type.textContent = info.type;
-    row.append(title, type);
+    title.textContent = title.title = info.name;
     if (link === current) {
-      row.classList.add("currentLink");
-      const badge = document.createElement("small");
-      badge.textContent = tr("selectedLink");
-      row.append(badge);
+      row.className = "currentLink";
+      row.setAttribute("aria-current", "true");
+      const badge = document.createElement("span");
+      badge.textContent = "✓ ";
+      badge.title = tr("selectedLink");
+      name.append(badge);
     }
+    name.append(title);
+    row.insertCell().textContent = info.type;
     {
       const button = document.createElement("button");
       button.type = "button";
@@ -1031,9 +1038,10 @@ function renderLinks() {
         } catch (e) { $("problem").textContent = String(e); }
         finally { lock(false); }
       };
-      row.append(button);
+      button.setAttribute("aria-label", button.textContent + " · " + info.name);
+      row.insertCell().append(button);
     }
-    const actions = document.createElement("div");
+    const actions = row.insertCell();
     actions.className = "configActions";
     for (const [key, handler] of [
       ["copyConfig", () => copyConfig(link)],
@@ -1049,10 +1057,12 @@ function renderLinks() {
       button.onclick = handler;
       actions.append(button);
     }
-    row.append(actions);
-    list.append(row);
   }
-  if (!list.childElementCount) list.textContent = tr("noLinks");
+  if (!list.rows.length) {
+    const empty = list.insertRow().insertCell();
+    empty.colSpan = 4;
+    empty.textContent = tr("noLinks");
+  }
 }
 async function loadLinks() {
   const request = ++linkRequest;
@@ -1172,6 +1182,50 @@ $("edit").onclick = () => (selected ? edit() : run("new"));
 for (const id of ["open", "validate", "restart", "browse", "browseTun", "browseAssets"])
   $(id).onclick = () => run(id);
 $("toggle").onclick = () => run(running ? "stop" : "start");
+const drawer = $("logDrawer");
+const grip = $("logResize");
+const toggleLogs = $("toggleLogs");
+function setDrawerHeight(height) {
+  const max = Math.floor(innerHeight - document.querySelector("header").offsetHeight);
+  const min = Math.min(190, max);
+  const size = Math.round(Math.max(min, Math.min(height, max)));
+  drawer.style.height = size + "px";
+  grip.setAttribute("aria-valuemin", min);
+  grip.setAttribute("aria-valuemax", max);
+  grip.setAttribute("aria-valuenow", size);
+}
+function showLogs(open) {
+  drawer.inert = !open;
+  toggleLogs.setAttribute("aria-expanded", String(open));
+  if (open) {
+    setDrawerHeight(drawer.offsetHeight || innerHeight * 0.42);
+    grip.focus();
+  } else toggleLogs.focus();
+}
+toggleLogs.onclick = () => showLogs(drawer.inert);
+$("closeLogs").onclick = () => showLogs(false);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !drawer.inert && !document.querySelector("dialog[open]"))
+    showLogs(false);
+});
+let dragOffset;
+grip.onpointerdown = event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  grip.setPointerCapture(event.pointerId);
+  dragOffset = event.clientY - drawer.getBoundingClientRect().top;
+};
+grip.onpointermove = event => {
+  if (grip.hasPointerCapture(event.pointerId))
+    setDrawerHeight(innerHeight - event.clientY + dragOffset);
+};
+grip.onkeydown = event => {
+  if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+  event.preventDefault();
+  setDrawerHeight(drawer.offsetHeight + (event.key === "ArrowUp" ? 24 : -24));
+};
+setDrawerHeight(innerHeight * 0.42);
+window.addEventListener("resize", () => setDrawerHeight(drawer.offsetHeight));
+
 const logModes = $("logMode").querySelectorAll("button");
 for (const button of logModes) {
   button.onclick = () => {

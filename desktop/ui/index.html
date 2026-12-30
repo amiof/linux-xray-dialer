@@ -19,7 +19,8 @@
         Native Dialer</strong
       ><span id="state" role="status"><span data-text="checking"></span></span
       ><button id="open"><span data-text="open"></span></button
-      ><button id="edit"><span data-text="edit"></span></button>
+      ><button id="toggleLogs" aria-controls="logDrawer" aria-expanded="false" data-text="logTitle"></button>
+      <button id="edit"><span data-text="edit"></span></button>
       <button type="button" class="language">English</button>
     </header>
     <main>
@@ -84,17 +85,25 @@
           <div class="rates">
             <div class="down">
               <span data-text="download"></span><b id="down">—</b
-              ><small id="downTotal"></small>
+              >
             </div>
             <div class="up">
               <span data-text="upload"></span><b id="up">—</b
-              ><small id="upTotal"></small>
+              >
             </div>
           </div>
           <canvas id="chart" data-label="chart"></canvas>
+          <div class="sessionTotals">
+            <h2 data-text="sessionTotals"></h2>
+            <div><span class="down" data-text="download"></span><output id="downTotal" dir="ltr"></output></div>
+            <div><span class="up" data-text="upload"></span><output id="upTotal" dir="ltr"></output></div>
+          </div>
         </section>
       </div>
-      <section class="events">
+    </main>
+    <section class="events" id="logDrawer" inert aria-labelledby="toggleLogs">
+        <div id="logResize" role="separator" aria-controls="logs" aria-orientation="horizontal"
+             tabindex="0" data-label="resizeLogs"></div>
         <h2>
           <svg
             aria-hidden="true"
@@ -116,10 +125,10 @@
           >
             <span data-text="pause"></span>
           </button>
+          <button id="closeLogs" data-label="close">×</button>
         </h2>
         <pre id="logs" dir="ltr"></pre>
       </section>
-    </main>
     <dialog id="rawDialog" aria-labelledby="rawTitle">
       <form id="rawForm" autocomplete="off">
         <h2 id="rawTitle"></h2>
@@ -192,10 +201,20 @@
           <button type="button" role="tab" id="advancedTab" aria-controls="advanced" aria-selected="false" tabindex="-1" data-text="advancedTab"></button>
         </div>
         <div id="configs" role="tabpanel" aria-labelledby="configsTab" hidden>
-          <div class="row"><strong data-text="savedLinks"></strong><button type="button" id="newLink" data-text="newLink"></button><button type="button" id="pasteLinks" data-text="pasteLinks"></button></div>
+          <div class="row"><strong id="savedLinksTitle" data-text="savedLinks"></strong><button type="button" id="newLink" data-text="newLink"></button><button type="button" id="pasteLinks" data-text="pasteLinks"></button></div>
           <p data-text="switchHint"></p>
           <div id="linkFeedback" role="status"></div>
-          <div id="linkList"></div>
+          <div class="configTable">
+            <table aria-labelledby="savedLinksTitle">
+              <thead><tr>
+                <th scope="col" data-text="configName"></th>
+                <th scope="col" data-text="configType"></th>
+                <th scope="col" data-text="connectionTab"></th>
+                <th scope="col" data-text="configActions"></th>
+              </tr></thead>
+              <tbody id="linkList"></tbody>
+            </table>
+          </div>
         </div>
         <div id="connectionPanel" role="tabpanel" aria-labelledby="connectionTab">
         <label for="xray"><span data-text="path"></span></label>
