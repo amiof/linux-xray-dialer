@@ -1,0 +1,140 @@
+Linux x86_64 | laboratory only | 2026-12-30
+7a1972ad6323ba2ed2f4b47542142206462d3b0f
+c2de707771a47928d7d4fb9a73c4b084e86bbe60ea80ac25cc048d25885e5557  baseline/freeze
+a4c0601d20c13051fa5995ae3595efb0d2ec5495d772dd635296d5c9a98cba66  baseline/before
+1c5640ac2686869b34620ced0677c46482279bd371fb290dc4bade4a5fec7fcd  Xray-linux-64/xray
+d466f892313229dd76e3ddc71004e49e34859934181239cca0c6ec080ad63073  target/debug/native-dialer
+d1ce058d0e2db70f547679878564aa0da835a5ff2ee4013bb638666e71bbe733  desktop/target/debug/native-dialer-ui
+before
+cargo fmt --check
+exit=0
+cargo fmt --manifest-path desktop/Cargo.toml --check
+exit=0
+cargo build --locked --offline
+exit=0
+cargo test --locked --offline
+exit=0
+cargo clippy --locked --offline --all-targets -- -D warnings
+exit=0
+cargo test --locked --offline --manifest-path desktop/Cargo.toml
+exit=0
+cargo clippy --locked --offline --manifest-path desktop/Cargo.toml --all-targets --message-format short -- -D warnings
+exit=101
+node --check desktop/ui/app.js
+exit=0
+python3 -W error::ResourceWarning tests/test_diagnostics.py -v
+exit=0
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+src/main.rs:607:13: error: this `if` statement can be collapsed
+src/main.rs:619:13: error: this `if` statement can be collapsed
+src/main.rs:620:17: error: this `if` statement can be collapsed
+----------------------------------------------------------------------
+Ran 9 tests in 3.708s
+
+OK
+last
+cargo fmt --check
+exit=0
+cargo fmt --manifest-path desktop/Cargo.toml --check
+exit=0
+cargo build --locked --offline
+exit=0
+cargo test --locked --offline
+exit=0
+cargo clippy --locked --offline --all-targets -- -D warnings
+exit=0
+cargo test --locked --offline --manifest-path desktop/Cargo.toml
+exit=0
+cargo clippy --locked --offline --manifest-path desktop/Cargo.toml --all-targets --message-format short -- -D warnings
+exit=101
+node --check desktop/ui/app.js
+exit=0
+python3 -W error::ResourceWarning tests/test_diagnostics.py -v
+exit=0
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+test result: ok. 14 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 5.20s
+src/main.rs:611:13: error: this `if` statement can be collapsed
+src/main.rs:623:13: error: this `if` statement can be collapsed
+src/main.rs:624:17: error: this `if` statement can be collapsed
+----------------------------------------------------------------------
+Ran 9 tests in 3.898s
+
+OK
+cargo build --manifest-path desktop/Cargo.toml --locked --offline   exit=0
+cargo clippy --manifest-path desktop/Cargo.toml --locked --offline --all-targets --message-format short   exit=0
+src/main.rs:611:13: warning: this `if` statement can be collapsed
+src/main.rs:623:13: warning: this `if` statement can be collapsed
+src/main.rs:624:17: warning: this `if` statement can be collapsed
+python3 -W error::ResourceWarning tests/test_process_lifecycle.py -v
+test_cancel_before_challenge_and_reject_wrong_child (__main__.Launch.test_cancel_before_challenge_and_reject_wrong_child) ... ok
+test_disconnect_after_bind_or_ack (__main__.Launch.test_disconnect_after_bind_or_ack) ... ok
+test_owned_stale_socket_recovery (__main__.Launch.test_owned_stale_socket_recovery) ... ok
+test_unrelated_socket_survives (__main__.Launch.test_unrelated_socket_survives) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.404s
+
+OK
+Selected test names from final Rust run
+test manager::handoff::reject_stale_and_cancel_on_disconnect ... ok
+test manager::lifecycle_tests::guard_preserves_replacement ... ok
+test manager::tun::tests::fake_helper ... ok
+test manager::handoff::handoff_requires_final_release ... ok
+test manager::lifecycle_tests::concurrent_restart_and_private_cancel ... ok
+test manager::lifecycle_tests::pending_rejects_stale_release_and_lost_reply ... ok
+test manager::tun::tests::fake_tunnel_success_and_failure_reap ... ok
+test ani::cancellation_before_spawn ... ok
+test ani::readiness_frames ... ok
+test ani::fake_worker ... ok
+test ani::slot::simultaneous_reservations_and_stale_events ... ok
+test ani::partial_reply_cancelled_before_late_readiness ... ok
+test ani::silent_writer ... ok
+test ani::direct_child_reaped_on_cancel_error_and_stop ... ok
+test ani::slow_compatible_peer ... ok
+XRAY and DIALER set to pinned Xray and final CLI. loopback = python3 tests/loopback.py. direct = python3 tests/ani_direct.py. exit=0 all eight cases
+loopback
+{"event":"ready"}
+{"event":"stopped"}
+openssl cpu s 0.57 peak KiB 22436 max ms 14.53605200003949 median ms 5.440174499653949 MiB/s 4.957487611857891
+loopback BACKEND=rustls
+{"event":"ready"}
+{"event":"stopped"}
+rustls cpu s 0.58 peak KiB 19544 max ms 15.215808999528235 median ms 6.332501000088087 MiB/s 4.678248742552923
+loopback ANI_RESET=1
+{"event":"ready"}
+{"stage":"Tls","kind":"Reset","at":1798654235,"retryable":true,"confidence":"high","next":"check endpoint reachability"}
+{"event":"stopped"}
+Recovered after one TLS reset
+loopback ANI_RESET=1 ANI_OOB=1
+{"event":"ready"}
+{"stage":"Tls","kind":"Reset","at":1798654237,"retryable":true,"confidence":"high","next":"check endpoint reachability"}
+{"event":"stopped"}
+Recovered after one TLS reset
+loopback ANI_XHTTP=1 ANI_RECOVERY=1
+{"event":"ready"}
+{"event":"stopped"}
+XHTTP upload and download verified
+loopback UNTRUSTED=1
+{"event":"session_ended","kind":"setup_or_timeout","direction":"setup"}
+{"event":"stopped"}
+Untrusted certificate connection rejected
+direct
+{"up":1048577,"down":1048577}
+ANI shutdown deadline reached
+clients 16 median ms 24.014340000121592 MiB/s 10.717030041874219 peak KiB 19328 cpu s 0.12
+direct ANI_OOB=1
+{"up":1048577,"down":1048577}
+ANI shutdown deadline reached
+clients 16 median ms 24.121766999996908 MiB/s 9.906481735088354 peak KiB 19468 cpu s 0.18
+python3 tests/process_cycles.py | 96 baseline + 96 final | exit=0
+python3 -W error::ResourceWarning tests/diagnostics.py --mode all --repeat 2 | exit=0
+Compared with phase-5a.json by mode and observation order. Counts = total, matched, verified, field differences.
+phase-3.json 186 186 48 {}
+baseline.json 186 186 48 {}
+report.json 186 186 48 {}
+UNTESTED Windows, live TUN/DNS, privileged actions and real networks.

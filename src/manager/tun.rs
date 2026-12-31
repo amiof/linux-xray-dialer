@@ -22,6 +22,7 @@ pub struct Plan {
 }
 pub struct Tunnel {
     child: Child,
+    reader: Option<tokio::task::JoinHandle<()>>,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
 }
@@ -40,6 +41,7 @@ pub async fn prepare(
     dir: &Path,
     generated: &mut serde_json::Value,
     check: bool,
+    probe: &mut super::Probe,
 ) -> Result<Option<Plan>> {
     if p.mode == Mode::Proxy {
         return Ok(None);
@@ -111,7 +113,7 @@ pub async fn prepare(
     }
     let version = timeout(
         Duration::from_secs(3),
-        process(&exe).arg("version").output(),
+        probe.output(process(&exe).arg("version")),
     )
     .await??;
     let version = String::from_utf8_lossy(&version.stdout);
@@ -158,11 +160,11 @@ pub async fn prepare(
     }
     let path = dir.join(format!("tun-{}.json", uuid::Uuid::new_v4()));
     let out = config::private(&path)?;
-    let file = Remove(path);
+    let file = Remove::owned(path)?;
     serde_json::to_writer(out, &cfg)?;
     let result = timeout(
         Duration::from_secs(4),
-        process(&exe).arg("check").arg("-c").arg(&file.0).output(),
+        probe.output(process(&exe).arg("check").arg("-c").arg(&file.0)),
     )
     .await??;
     ensure!(
@@ -173,17 +175,32 @@ pub async fn prepare(
     Ok(Some(Plan { exe, file }))
 }
 impl Plan {
-    pub async fn start(self) -> Result<Tunnel> {
-        let mut child = process(&self.exe)
-            .args(["run", "-c"])
-            .arg(&self.file.0)
+    pub async fn start(self, slot: &mut Option<Tunnel>) -> Result<()> {
+        Self::launch(
+            process(&self.exe).args(["run", "-c"]).arg(&self.file.0),
+            slot,
+        )
+        .await
+    }
+    async fn launch(
+        command: &mut tokio::process::Command,
+        slot: &mut Option<Tunnel>,
+    ) -> Result<()> {
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
         #[cfg(windows)]
         let _job = super::windows::supervise(&child)?;
-        let mut lines = BufReader::new(child.stderr.take().context("Missing TUN log")?).lines();
+        let tunnel = slot.insert(Tunnel {
+            child,
+            reader: None,
+            #[cfg(windows)]
+            _job,
+        });
+        let mut lines =
+            BufReader::new(tunnel.child.stderr.take().context("Missing TUN log")?).lines();
         timeout(Duration::from_secs(8), async {
             while let Some(line) = lines.next_line().await? {
                 if line.contains("sing-box started") {
@@ -197,12 +214,10 @@ impl Plan {
         })
         .await
         .context("TUN startup timeout")??;
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        Ok(Tunnel {
-            child,
-            #[cfg(windows)]
-            _job,
-        })
+        tunnel.reader = Some(tokio::spawn(async move {
+            while let Ok(Some(_)) = lines.next_line().await {}
+        }));
+        Ok(())
     }
 }
 pub async fn wait(t: &mut Option<Tunnel>) {
@@ -214,20 +229,15 @@ pub async fn wait(t: &mut Option<Tunnel>) {
 }
 impl Tunnel {
     pub async fn stop(mut self) -> Result<()> {
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            // The child has not been reaped. Allow sing-box to restore routes.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGTERM);
-            }
-            if timeout(Duration::from_secs(1), self.child.wait())
-                .await
-                .is_ok()
+        super::reap(&mut self.child, Duration::from_secs(1)).await;
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+            if let Err(e) = reader.await
+                && !e.is_cancelled()
             {
-                return Ok(());
+                return Err(e.into());
             }
         }
-        self.child.kill().await?;
         Ok(())
     }
 }
@@ -276,4 +286,31 @@ fn routes(endpoint: std::net::IpAddr) -> Vec<String> {
         list.push(format!("{ip}/{prefix}"));
     }
     list
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn fake_helper() {
+        if let Ok(mode) = std::env::var("DIALER_UNIT_HELPER") {
+            eprintln!("{mode}");
+            std::thread::park();
+        }
+    }
+    #[tokio::test]
+    async fn fake_tunnel_success_and_failure_reap() {
+        for (mode, ok) in [("FATAL", false), ("sing-box started", true)] {
+            let mut slot = None;
+            let mut command = process(&std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "manager::tun::tests::fake_helper", "--nocapture"])
+                .env("DIALER_UNIT_HELPER", mode);
+            assert_eq!(Plan::launch(&mut command, &mut slot).await.is_ok(), ok);
+            let tunnel = slot.unwrap();
+            let pid = tunnel.child.id().unwrap();
+            tunnel.stop().await.unwrap();
+            assert!(!Path::new(&format!("/proc/{pid}")).exists());
+        }
+    }
 }

@@ -35,12 +35,13 @@ impl Engine {
             }
             Err(f) => f,
         };
-        self.record(&original, start, Some(failure.kind)).await;
+        self.record(&original, start, self.plan.observe(Some(&failure)))
+            .await;
         let strategy = if failure.stage == Stage::Dns && fallback {
             Some(Strategy::StaticDns)
         } else {
             match select(&failure, fragmented) {
-                Some(Strategy::FirstWrite) if self.settings.recovery_urgent => {
+                Some(Strategy::FirstWrite) if self.plan.has(backend::Operation::UrgentRetry) => {
                     Some(Strategy::UrgentSni)
                 }
                 other => other,
@@ -79,7 +80,7 @@ impl Engine {
         };
         let start = Instant::now();
         let result = attempt(strategy).await;
-        self.record(&key, start, result.as_ref().err().map(|f| f.kind))
+        self.record(&key, start, self.plan.observe(result.as_ref().err()))
             .await;
         result.map_err(Failure::report)
     }
@@ -88,6 +89,20 @@ impl Engine {
             .settings
             .recovery_dns_fallback
             .get(&p.address.to_ascii_lowercase());
+        let manual = [
+            backend::Operation::MultiRecord,
+            backend::Operation::SniWrite,
+            backend::Operation::SniRecord,
+        ]
+        .into_iter()
+        .find(|op| self.plan.has(*op));
+        let early = self.settings.recovery_split_prefix.unwrap_or(
+            self.settings.recovery_urgent
+                || matches!(
+                    manual,
+                    Some(backend::Operation::SniWrite | backend::Operation::SniRecord)
+                ),
+        );
         let key = serde_json::to_string(&(
             "recovery",
             &p.address,
@@ -99,9 +114,19 @@ impl Engine {
             p.fragment,
             fallback,
         ))?;
+        let key = manual.map_or_else(|| key.clone(), |op| format!("{key}/{op:?}"));
+        let key = match super::manual::record_size() {
+            Some(size) => format!("{key}/{size}"),
+            None => key,
+        };
+        let key = if self.settings.recovery_split_prefix.is_some() {
+            format!("{key}/prefix-{early}")
+        } else {
+            key
+        };
         self.run(
             &key,
-            p.fragment.enabled,
+            p.fragment.enabled || manual.is_some(),
             fallback.is_some(),
             |strategy| async move {
                 let ips = match (strategy, fallback) {
@@ -113,11 +138,26 @@ impl Engine {
                 let tcp = connect(&ips).await?;
                 tcp.set_nodelay(true)
                     .map_err(|e| Failure::classify(Stage::Tcp, e.into()))?;
+                if manual.is_some()
+                    || (early
+                        && !self.settings.recovery_urgent
+                        && !p.fragment.enabled
+                        && strategy != Strategy::FirstWrite)
+                {
+                    return timed(
+                        Stage::Tls,
+                        c.connect(
+                            p.tls_name(),
+                            super::manual::Stream::xray(tcp, manual, early),
+                        ),
+                    )
+                    .await;
+                }
                 #[cfg(target_os = "linux")]
                 if strategy == Strategy::UrgentSni {
                     return timed(
                         Stage::Tls,
-                        c.connect(p.tls_name(), hello::UrgentHello::new(tcp)),
+                        c.connect(p.tls_name(), hello::UrgentHello::new(tcp, early)),
                     )
                     .await;
                 }
@@ -171,16 +211,19 @@ mod tests {
     fn fixture() -> Engine {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&dir).unwrap();
+        let settings = Settings {
+            version: 1,
+            recovery: true,
+            recovery_urgent: false,
+            recovery_split_prefix: None,
+            direct: None,
+            network: String::new(),
+            recovery_dns_fallback: Default::default(),
+        };
         Engine {
             dir,
-            settings: Settings {
-                version: 1,
-                recovery: true,
-                recovery_urgent: false,
-                direct: None,
-                network: String::new(),
-                recovery_dns_fallback: Default::default(),
-            },
+            plan: backend::Plan::xray(&backend::test_profile(), Some(&settings), 1).unwrap(),
+            settings,
             trial: Default::default(),
             disk: Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -330,6 +373,7 @@ mod tests {
         let e = Engine {
             dir: dir.clone(),
             settings: serde_json::from_str(r#"{"version":1}"#).unwrap(),
+            plan: backend::Plan::xray(&backend::test_profile(), None, 1).unwrap(),
             trial: Default::default(),
             disk: Arc::new(tokio::sync::Semaphore::new(1)),
         };

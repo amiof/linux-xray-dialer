@@ -58,6 +58,12 @@ fn load(path: &std::path::Path, custom: bool) -> Result<Profile> {
 async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let cmd = args.next().unwrap_or_default();
+    if cmd == "ani-capabilities" {
+        let id = args.next();
+        ensure!(args.next().is_none(), "expected at most one backend ID");
+        println!("{}", ani::backend::inventory(id.as_deref())?);
+        return Ok(());
+    }
     let dir = directory()?;
     let mut args = args.peekable();
     let custom = if args.peek().is_some_and(|a| a == "--config") {
@@ -77,8 +83,33 @@ async fn main() -> Result<()> {
     };
     let path = custom.clone().unwrap_or_else(|| dir.join("profile.json"));
     let profile = || load(&path, custom.is_some());
+    // Reject incompatible manual restarts before stopping the active agent.
+    if matches!(cmd.as_str(), "start" | "restart" | "dial") && ani::manual::selected()?.is_some() {
+        ani::manual::validate(&profile()?)?;
+    }
+    #[cfg(unix)]
+    let launch = if matches!(cmd.as_str(), "start" | "restart") {
+        Some(manager::handoff::Launch::reserve(&dir)?)
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let _stop_guard = if cmd == "stop" {
+        Some(manager::handoff::cancel(&dir).await?)
+    } else {
+        None
+    };
     if custom.is_some() && matches!(cmd.as_str(), "start" | "restart") {
-        manager::serve(&dir, profile()?, true).await?;
+        manager::serve(
+            &dir,
+            profile()?,
+            true,
+            #[cfg(unix)]
+            launch.as_ref(),
+            #[cfg(unix)]
+            false,
+        )
+        .await?;
     }
     match cmd.as_str() {
         "direct" => {
@@ -105,24 +136,46 @@ async fn main() -> Result<()> {
             };
             config::configure(&path, link)?;
         }
-        "validate" | "serve" => manager::serve(&dir, profile()?, cmd == "validate").await?,
-        "start" => manager::start(&dir, custom.as_deref()).await?,
+        "validate" | "serve" => {
+            manager::serve(
+                &dir,
+                profile()?,
+                cmd == "validate",
+                #[cfg(unix)]
+                None,
+                #[cfg(unix)]
+                matches!(args.next().as_deref(), Some("--handoff")),
+            )
+            .await?
+        }
+        "start" => {
+            manager::start(
+                &dir,
+                custom.as_deref(),
+                #[cfg(unix)]
+                launch.as_ref().unwrap(),
+            )
+            .await?
+        }
         "stop" | "restart" | "status" => {
             let status = manager::query(&dir, cmd != "status").await?;
             print!("{}", status.as_deref().unwrap_or("Stopped\n"));
             if cmd == "restart" {
-                manager::start(&dir, custom.as_deref()).await?;
+                manager::start(
+                    &dir,
+                    custom.as_deref(),
+                    #[cfg(unix)]
+                    launch.as_ref().unwrap(),
+                )
+                .await?;
             }
         }
         "logs" => print!("{}", fs::read_to_string(dir.join("events.log"))?),
         "dial" => {
             let port = args.next().context("expected control port")?.parse()?;
-            dialer::run(
-                port,
-                profile()?,
-                tokio::sync::watch::channel(("starting", 0)).0,
-            )
-            .await?;
+            let mut p = profile()?;
+            ani::app_dns::configure(&dir, &mut p, false).await?;
+            dialer::run(port, p, tokio::sync::watch::channel(("starting", 0)).0).await?;
         }
         #[cfg(windows)]
         "benchmark" => anyhow::bail!("benchmark requires Linux"),
@@ -148,4 +201,25 @@ async fn main() -> Result<()> {
         ),
     }
     Ok(())
+}
+
+// Debug-only monotonic markers. Labels never contain peer or profile data.
+fn lab_event(_label: &'static str) {
+    #[cfg(all(debug_assertions, target_os = "linux"))]
+    {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("NATIVE_LAB_TRACE").is_some()) {
+            let mut t = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: clock_gettime writes a single initialized timespec.
+            if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) } == 0 {
+                eprintln!(
+                    "lab-event {_label} {}",
+                    t.tv_sec * 1000000 + t.tv_nsec / 1000
+                );
+            }
+        }
+    }
 }

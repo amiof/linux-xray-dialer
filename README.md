@@ -6,6 +6,8 @@ XHTTP links use the same local Xray Browser Dialer channel. Use `type=xhttp&secu
 
 ## Adaptive Network Intelligence on Linux
 
+On Linux, enable **Automatic Xray recovery** in Settings → ANI and select **Use OOB for Xray** in the Xray method list (`recovery_urgent` in ani.json). Reconnect Xray to apply changes. With Fragment off, a TLS reset or timeout triggers one retry using TCP urgent data at SNI, subject to ANI cooldown. The first attempt stays unchanged. Direct has a separate method list.
+
 See the [phase two audit and measurements](docs/adaptive-network/phase-two.md). In Settings → ANI, Linux users can select **Linux TCP urgent data at SNI (OOB)** instead of TLS record splitting. Stop Direct before changing modes and start it again. The file option is `direct.urgent_sni`. It defaults off and requires `split_hello` false. It can fail with peers that deliver urgent data inline. Disable it if a site regresses. The Direct proxy remains TCP-only.
 
 ANI is optional. Build with current stable Rust and the existing OpenSSL development prerequisites. The only new direct dependency is httparse, already in the lockfile through Hyper. It parses bounded CONNECT headers without consuming tunnel data.
@@ -16,7 +18,68 @@ bin=target/release/native-dialer
 dir="$("$bin" init)"
 ```
 
-**Desktop controls.** Open Settings → ANI. Automatic Xray recovery saves immediately for all profiles. Restart an active connection to apply the change. To use Direct Access, enter one trusted host per line followed by optional space-separated IPs. Enable system DNS for unpinned names. Save and start launches a separate local proxy without requiring a VLESS link. Stop it from the same tab. Closing the application stops the proxy it launched and leaves its settings saved.
+**Multi-record TLS (native Xray on Linux).** Enable Automatic Xray recovery, choose Multi-record TLS in the Xray list and set 1–4096 bytes (default 32). Restart Xray to apply. This manual choice lasts for the desktop session and is independent of Direct. CLI example: `ANI_METHOD=multi-record:16 native-dialer start --config /path/to/config.json`. Requires native TLS proxy mode with Fragment and recovery OOB off. A missing complete ClientHello in the initial 8 KiB write fails explicitly.
+
+**Multi-record TLS (Direct).** Select Multi-record TLS in Settings → ANI, save and start Direct. For CLI set `"split_hello": true, "multi_record": true` in `direct` and leave `ANI_METHOD` unset. The proxy reframes a complete single-record ClientHello within its 8 KiB buffer into TLS records with a configurable payload size. Set the UI field or use `"record_size": 8` inside `direct`. The accepted range is 1–4096 whole bytes, default 32. Larger values than the handshake leave it in a single record. Small records add overhead. It preserves the handshake and subsequent records. TCP packet boundaries are not guaranteed. Remove `record_size` and `multi_record` to restore the original split or before using older builds.
+
+**Standalone ECH check.** Run `python3 tests/ech_probe.py --http-port 8080 www.youtube.com web.whatsapp.com` with a local HTTP CONNECT proxy. Omit the port for a direct test. This diagnostic sends HTTPS DNS queries to Cloudflare via curl and uses an ECH-capable OpenSSL s_client for advertised configurations. Only ECH_VERIFIED confirms acceptance with certificate verification. NO_ECH_IN_ANSWER describes this DNS response only. This does not enable ECH for browsers or Xray.
+
+**Experimental Linux Direct TCP MSS.** In Settings → ANI enter 96 in TCP MSS, choose ANI default to test it alone or select a Direct method to combine, save and start Direct. Leave the field blank to restore the system default. For CLI use, set `"tcp_mss": 96` inside `direct` in ani.json before running `native-dialer direct`. Remove the key before using an older build. Accepted range 88–1460 bytes. This affects outgoing Direct TCP connections only, including non-TLS connections. Small values can slow transfers. Actual segment sizes depend on the network and kernel.
+
+**Desktop controls.** Open Settings → ANI. Automatic Xray recovery saves immediately for all profiles. Restart an active connection to apply the change. To use Direct Access, enter one trusted host per line followed by optional space-separated IPs. Enable system DNS for unpinned names. Choose one Direct method and click **Save** to validate the settings without launching a proxy. Use **Start Direct** and **Stop Direct** next to the Xray controls on the main screen. No VLESS link is required. The header identifies active services. **Logs → Direct** shows the latest 120 worker output lines and lifecycle messages in memory. Closing the application stops the proxy it launched and leaves its settings saved.
+
+### Manual DPI methods
+
+On Linux, Settings → ANI provides separate method selectors for Direct and Xray. The manual SNI selection lasts until the desktop application closes and takes effect when the corresponding connection starts or restarts. The default leaves existing ANI behavior in place. `sni-record` splits the first TLS record inside the SNI hostname. `sni-write` keeps the original bytes and separates writes at that point.
+
+**First six bytes.** Each ANI selector has an independent checkbox for sending the first six bytes separately and pausing 5 ms. Direct uses Save. Xray saves the switch immediately. Restart the corresponding connection. The choice applies across methods in that selector. For CLI use, set `direct.split_prefix` and top-level `recovery_split_prefix` in `ani.json` to `true` or `false`. Omit the keys for legacy defaults (on for SNI methods, Direct Split TLS and Xray OOB retries, off otherwise). Older `direct.oob_split_prefix` remains readable.
+
+Direct supports default, Multi-record, Split TLS, OOB and both SNI methods. Split TLS always creates a six-byte first record. With the switch enabled it pauses after that record and again after the first six bytes of the continuation. SNI methods retain their separate pause at SNI. TCP packet boundaries are not guaranteed.
+
+Native Xray recovery supports default attempts, Multi-record, both SNI methods and eligible OOB retries. The switch does not override explicit Fragment, the automatic FirstWrite fragmentation retry, managed TLS or DoH.
+
+The same methods can be selected for a terminal invocation:
+
+```sh
+# Start Direct with either method. Stop with Ctrl-C.
+ANI_METHOD=sni-record "$bin" direct
+ANI_METHOD=sni-write "$bin" direct
+
+# Start an existing Xray profile in proxy mode.
+ANI_METHOD=sni-record "$bin" start --config /path/to/config.json
+"$bin" stop
+ANI_METHOD=sni-write "$bin" start --config /path/to/config.json
+"$bin" stop
+```
+
+For Direct, disable both `direct.split_hello` and `direct.urgent_sni` when choosing a manual method. For Xray, enable `recovery` in `ani.json`, disable `recovery_urgent` and Fragment, and use proxy mode with native TLS. Managed Xray TLS and TUN do not support these manual methods. To use the existing behavior, omit `ANI_METHOD`. Restart a running connection to change methods. Invalid or incompatible choices produce an error.
+
+### Encrypted DNS for the application
+
+Settings → DNS selects DNS over HTTPS (DoH) for Direct and Xray profiles. The desktop offers Cloudflare, Google, Quad9 and a custom HTTPS endpoint. A custom entry requires the TLS hostname, an HTTPS path on port 443 and one to four bootstrap IP addresses. The optional TLS record split applies to Direct DNS lookups and resolution of the Xray server address. Xray handles its own application DNS traffic. Existing explicit Direct host-to-IP mappings take priority. Restart active connections after saving.
+
+The DNS tab also contains the per-profile DNS address and the Linux TUN protection setting. The profile address is disabled while an encrypted app-wide provider is selected. Choose the individual settings option to edit it again. Save the app-wide provider with its own button and save the profile settings with the main settings button. The TUN protection switch is independent of the Direct ClientHello splitting option. Allowing TUN without protection can permit DNS traffic to leave the tunnel.
+
+For terminal use, `app-dns.json` in the directory printed by `"$bin" init` uses the same settings. The following creates a Cloudflare configuration only when the file does not already exist:
+
+```sh
+if [ ! -e "$dir/app-dns.json" ]; then
+  ( umask 077; cat > "$dir/app-dns.json" <<'EOF'
+{
+  "name": "cloudflare-dns.com",
+  "addresses": ["1.1.1.1", "1.0.0.1"],
+  "path": "/dns-query",
+  "split": true
+}
+EOF
+  )
+fi
+ANI_METHOD=sni-record "$bin" direct
+```
+
+Other built-in choices use `dns.google` with `8.8.8.8` and `8.8.4.4`, or `dns.quad9.net` with `9.9.9.9` and `149.112.112.112`. Both use `/dns-query`. For a custom service, replace `name`, `addresses` and `path` with its DoH endpoint and bootstrap IPs. Set `split` to `false` to use a regular TLS connection to the resolver. The application validates the resolver certificate and does not fall back to system DNS when the app-wide resolver fails.
+
+To return to the individual profile and Direct DNS settings, choose the default in Settings → DNS. For CLI use, back up `app-dns.json` and write JSON `null` to it, then restart the connection. This setting does not change the operating system DNS. TUN behavior has not been validated in the reported tests. The observed Cloudflare test opened the YouTube page, while Google and Quad9 timed out on that connection. Availability may differ by network.
 
 **Recovery only via CLI.** Create a private file named `ani.json` in the printed configuration directory, normally `~/.config/native-dialer`. Set mode 0600. The minimal content is `{"version":1,"recovery":true}`. Restart the existing agent or reconnect from the desktop. This also applies to profiles selected with `--config`. Native WS and XHTTP try the existing settings first. A transient failure can trigger one retry before application data. Xray-managed ECH or pinned TLS stays under Xray control. Optional `recovery_dns_fallback` maps an exact server name to a list of trusted IPs used only after system resolution fails. TLS verification stays enabled.
 
@@ -31,7 +94,7 @@ fi
 
 Use SOCKS5 with remote hostname resolution on 127.0.0.1 port 1080 or HTTP CONNECT on port 8080. Omit either listener to disable it. Listeners must be distinct loopback endpoints on ports 1024 or higher. Each lowercase hosts key permits all TCP ports on that host. Replace the sample with destinations you trust. Nonempty lists pin up to eight IPv4 or IPv6 addresses. With system_dns true, an empty list selects the system resolver. With false, use literal IPs or explicit mappings. No implicit public resolver is contacted. Applications doing their own lookups can still expose names. Other local users can access the unauthenticated listeners. Avoid sensitive internal destinations on shared machines.
 
-In Settings → ANI, enable **Allow all public domains** to use system DNS for unlisted names. Explicit mappings still take priority. Unlisted IP literals and local or private DNS answers stay blocked. Use SOCKS5 remote DNS or HTTP CONNECT with hostnames. The optional **Split the TLS ClientHello** setting reframes a complete initial handshake record within the first 8 KiB into two records before forwarding. It adds a 5 ms delay and leaves TLS validation with the client. This applies on the first attempt and does not guarantee TCP segmentation. Stop and start Direct after changes. Both options default off in existing files and use direct.all_domains and direct.split_hello.
+In Settings → ANI, enable **Allow all public domains** to use system DNS for unlisted names. Explicit mappings still take priority. Unlisted IP literals and local or private DNS answers stay blocked. Use SOCKS5 remote DNS or HTTP CONNECT with hostnames. The optional **Split the TLS ClientHello** setting reframes a complete initial handshake record within the first 8 KiB into two records before forwarding. It adds two 5 ms pauses and leaves TLS validation with the client. This applies on the first attempt and does not guarantee TCP segmentation. Stop and start Direct after changes. Both options default off in existing files and use direct.all_domains and direct.split_hello.
 
 Direct relays bytes without decrypting TLS. It provides no remote exit node and cannot guarantee access to a blocked site. Stop with Ctrl-C or SIGTERM. Remove direct to disable the command, set recovery to false to disable retries, or move ani.json aside and restart both processes. Unknown settings or versions fail startup. Check stderr or agent logs for stage, status and suggested checks. If startup fails, check permissions, port conflicts and JSON syntax. State and troubleshooting details are in the [architecture and test report](docs/adaptive-network/architecture.md) and [research audit](docs/adaptive-network/research.md).
 

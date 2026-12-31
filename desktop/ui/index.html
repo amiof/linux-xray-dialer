@@ -39,7 +39,7 @@
         </div>
         <button id="validate"><span data-text="validate"></span></button
         ><button id="restart"><span data-text="restart"></span></button
-        ><button class="primary" id="toggle" disabled>
+        ><button id="aniToggle" disabled></button><button class="primary" id="toggle" disabled>
           <span data-text="start"></span>
         </button>
       </section>
@@ -118,6 +118,7 @@
           ><span class="switch" id="logMode">
             <button aria-pressed="true" data-text="events"></button>
             <button aria-pressed="false" data-text="requests"></button>
+            <button aria-pressed="false" data-text="directLogs"></button>
           </span
           ><small><span data-text="order"></span></small
           ><input type="search" id="filter" data-label="search" /><button
@@ -199,13 +200,66 @@
           <button type="button" role="tab" id="configsTab" aria-controls="configs" aria-selected="false" tabindex="-1" data-text="configsTab"></button>
           <button type="button" role="tab" id="routeTab" aria-controls="routes" aria-selected="false" tabindex="-1" data-text="routeTitle"></button>
           <button type="button" role="tab" id="advancedTab" aria-controls="advanced" aria-selected="false" tabindex="-1" data-text="advancedTab"></button>
+          <button type="button" role="tab" id="appDnsTab" aria-controls="appDnsPanel" aria-selected="false" tabindex="-1">DNS</button>
           <button type="button" role="tab" id="aniTab" aria-controls="aniPanel" aria-selected="false" tabindex="-1">ANI</button>
+        </div>
+        <div id="appDnsPanel" role="tabpanel" aria-labelledby="appDnsTab" hidden>
+          <section>
+            <strong data-text="dnsTitle"></strong>
+            <p data-text="dnsScope"></p>
+            <small data-text="dnsModeHelp"></small>
+            <fieldset id="resolverFields" disabled>
+              <label for="resolverChoice" data-text="dnsProvider"></label>
+              <select id="resolverChoice">
+                <option value="default" data-text="dnsDefault"></option>
+                <option value="cloudflare">Cloudflare · 1.1.1.1</option>
+                <option value="google">Google · 8.8.8.8</option>
+                <option value="quad9">Quad9 · 9.9.9.9</option>
+                <option value="custom" data-text="dnsCustom"></option>
+              </select>
+              <div id="resolverOptions" hidden>
+                <label><span data-text="dnsUrl"></span><input id="resolverUrl" dir="ltr" placeholder="https://dns.example.org/dns-query" spellcheck="false" /></label>
+                <label><span data-text="dnsIps"></span><input id="resolverIps" dir="ltr" placeholder="1.1.1.1, 1.0.0.1" spellcheck="false" /></label>
+                <label class="row"><input type="checkbox" id="resolverSplit" checked /><span data-text="dnsSplit"></span></label>
+                <small data-text="dnsSplitHelp"></small>
+              </div>
+              <button type="button" class="primary" id="saveResolver" data-text="dnsApply"></button>
+            </fieldset>
+            <p id="resolverResult" role="status"></p>
+          </section>
+          <section>
+            <label><span data-text="dns"></span><input id="dns" dir="ltr" /></label>
+            <small class="dnsOverride" hidden data-text="dnsOverride"></small>
+            <div id="dnsPanel" hidden>
+              <label class="row"><input type="checkbox" id="allowLeaks" style="width:auto;flex:none" /><span data-text="allowLeaks"></span></label>
+              <p id="dnsStatus" role="status"></p>
+              <button id="installDns" type="button" data-text="installDns" hidden></button>
+            </div>
+            <small data-text="dnsProfileSaveHelp"></small>
+          </section>
         </div>
         <div id="aniPanel" role="tabpanel" aria-labelledby="aniTab" hidden>
           <section>
             <label class="row"><input type="checkbox" id="aniRecovery" disabled /><strong data-text="aniRecoveryLabel"></strong></label>
             <small data-text="aniRecoveryHelp"></small>
-            <label class="row" id="recoveryUrgentRow"><input type="checkbox" id="aniRecoveryUrgent" disabled /><span data-text="aniRecoveryUrgentLabel"></span></label>
+            <div id="aniXrayMethodRow" hidden>
+              <label for="aniXrayMethod" data-text="aniXrayMethodLabel"></label>
+              <select id="aniXrayMethod" disabled>
+                <option value="" data-text="aniDefaultMethod"></option>
+                  <option value="urgent" data-text="aniRecoveryUrgentLabel"></option>
+                <option value="multi" data-text="aniMultiLabel"></option>
+                <option value="sni-record" data-text="aniRecordMethod"></option>
+                <option value="sni-write" data-text="aniWriteMethod"></option>
+              </select>
+              <label class="row"><input type="checkbox" id="aniXrayPrefix" disabled /><span data-text="aniPrefixLabel"></span></label>
+              <small data-text="aniPrefixHelp"></small>
+              <div id="aniXrayRecordRow" hidden>
+                <label for="aniXrayRecordSize" data-text="aniRecordSizeLabel"></label>
+                <input id="aniXrayRecordSize" type="number" min="1" max="4096" step="1" value="32" dir="ltr" disabled required aria-describedby="aniXrayRecordHelp" />
+                <small id="aniXrayRecordHelp" data-text="aniRecordHelp"></small>
+              </div>
+              <small data-text="aniXrayMethodHelp"></small>
+            </div>
             <p id="aniNotice" role="status"></p>
           </section>
           <section>
@@ -217,15 +271,37 @@
                 <label>HTTP CONNECT<input id="aniHttp" placeholder="127.0.0.1:8080" /></label>
               </div>
               <small data-text="aniListenHelp"></small>
+              <small class="dnsOverride" hidden data-text="dnsOverride"></small>
               <label class="row"><input type="checkbox" id="aniDns" /><span data-text="aniDnsLabel"></span></label>
               <label class="row"><input type="checkbox" id="aniAll" /><span data-text="aniAllLabel"></span></label>
-              <label class="row"><input type="checkbox" id="aniSplit" /><span data-text="aniSplitLabel"></span></label>
-              <label class="row" id="urgentRow"><input type="checkbox" id="aniUrgent" /><span data-text="aniUrgentLabel"></span></label>
+              <div id="aniDirectMethodRow">
+                <label for="aniDirectMethod" data-text="aniDirectMethodLabel"></label>
+                <select id="aniDirectMethod" disabled>
+                  <option value="" data-text="aniDefaultMethod"></option>
+                  <option value="multi" data-text="aniMultiLabel"></option>
+                  <option value="split" data-text="aniSplitLabel"></option>
+                  <option value="urgent" data-text="aniUrgentLabel"></option>
+                  <option value="sni-record" data-text="aniRecordMethod"></option>
+                  <option value="sni-write" data-text="aniWriteMethod"></option>
+                </select>
+                <small data-text="aniDirectMethodHelp"></small>
+              </div>
+              <label class="row"><input type="checkbox" id="aniDirectPrefix" /><span data-text="aniPrefixLabel"></span></label>
+              <div id="aniRecordRow" hidden>
+                <label for="aniRecordSize" data-text="aniRecordSizeLabel"></label>
+                <input id="aniRecordSize" type="number" min="1" max="4096" step="1" value="32" dir="ltr" disabled required aria-describedby="aniRecordHelp" />
+                <small id="aniRecordHelp" data-text="aniRecordHelp"></small>
+              </div>
+              <div id="aniMssRow" hidden>
+                <label for="aniMss" data-text="aniMssLabel"></label>
+                <input type="number" id="aniMss" min="88" max="1460" step="1" dir="ltr" placeholder="96" aria-describedby="aniMssHelp" />
+                <small id="aniMssHelp" data-text="aniMssHelp"></small>
+              </div>
               <label for="aniHosts" data-text="aniHostLabel"></label>
               <textarea rows="3" id="aniHosts" dir="ltr" spellcheck="false" placeholder="echo.test 127.0.0.1"></textarea>
               <small data-text="aniHostHelp"></small>
             </fieldset>
-            <button type="button" class="primary" id="aniToggle" disabled></button>
+            <button type="button" class="primary" id="aniSave" data-text="aniSave" disabled></button><small id="directSaved" role="status"></small>
           </section>
           <div id="aniError" role="alert"></div>
         </div>
@@ -260,14 +336,6 @@
           ></button>
         </div>
         <input type="hidden" id="vless" />
-        <div id="dnsPanel" hidden>
-          <label class="row"><input type="checkbox" id="allowLeaks" style="width:auto;flex:none" /><span data-text="allowLeaks"></span></label>
-          <p id="dnsStatus" role="status"></p>
-          <button id="installDns" type="button" data-text="installDns" hidden></button>
-        </div>
-        <label><span data-text="dns"></span>
-          <input id="dns" dir="ltr" />
-        </label>
         <p><span data-text="tlsNote"></span></p>
         <div class="row">
           <label

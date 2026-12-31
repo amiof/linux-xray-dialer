@@ -1,7 +1,7 @@
 """Stock Xray client -> native dialer -> stock Xray TLS server -> echo."""
 
 import concurrent.futures, json, os, pathlib, socket, socketserver, statistics
-import subprocess as sp, tempfile, threading, time, uuid, contextlib
+import subprocess as sp, tempfile, threading, time, contextlib
 
 binary = os.path.abspath(os.environ.get("DIALER", "target/debug/native-dialer"))
 xray = os.path.abspath(os.environ.get("XRAY", "Xray-linux-64/xray"))
@@ -79,103 +79,30 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
         s.close()
     echo = stack.enter_context(socketserver.ThreadingTCPServer((local, 0), Echo))
     threading.Thread(target=echo.serve_forever, daemon=True).start()
-    sp.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-keyout",
-            "key",
-            "-out",
-            "cert",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=DNS:localhost",
-            "-addext",
-            "basicConstraints=CA:FALSE",
-        ],
-        check=True,
-        stderr=sp.DEVNULL,
-    )
-    uid = str(uuid.uuid4())
-    ws = dict(
-        network="ws", security="tls", wsSettings=dict(host="localhost", path="/test")
-    )
+    from lab_support import certificate, server_config, client_profile
+
+    certificate(pathlib.Path(root))
     xhttp = os.getenv("ANI_XHTTP") == "1"
-    if xhttp:
-        ws = dict(network="xhttp", security="tls",
-                  xhttpSettings=dict(host="localhost", path="/test", mode="packet-up"))
-    server = dict(
-        ws,
-        tlsSettings=dict(
-            certificates=[
-                dict(
-                    certificateFile=os.path.abspath("cert"),
-                    keyFile=os.path.abspath("key"),
-                )
-            ]
-        ),
-    )
-    save(
-        "server.json",
-        dict(
-            inbounds=[
-                dict(
-                    listen=local,
-                    port=port,
-                    protocol="vless",
-                    settings=dict(clients=[dict(id=uid)], decryption="none"),
-                    streamSettings=server,
-                )
-            ],
-            outbounds=[
-                dict(
-                    protocol="freedom",
-                    settings=dict(
-                        finalRules=[
-                            dict(
-                                action="allow", ip=[local], port=echo.server_address[1]
-                            ),
-                            dict(action="block"),
-                        ]
-                    ),
-                )
-            ],
-        ),
-    )
+    uid, server = server_config(pathlib.Path(root), port, echo.server_address[1], xhttp)
+    save("server.json", server)
     launch([xray, "run", "-c", "server.json"])
     reset = bool(os.getenv("ANI_RESET"))
     if os.getenv("INSPECT_HELLO") or reset:
         from hello import observe
 
-        port, reset_next = observe(stack, port, reset)
+        port, reset_next = observe(stack, port, reset, bool(os.getenv("ANI_OOB")))
     os.mkdir("native-dialer", 0o700)
-    save(
-        "native-dialer/profile.json",
-        dict(
-            xhttp=xhttp,
-            performance=os.getenv("PERFORMANCE") == "1",
-            backend=os.getenv("BACKEND", "openssl"),
-            address=local,
-            host="localhost",
-            port=port,
-            path="/test",
-            id=uid,
-            encryption="none",
-            early=int(os.getenv("EARLY", "2048")),
-            xray=xray,
-            socks=socks,
-        ),
-    )
+    profile = client_profile(uid, port, socks, xray, xhttp)
+    profile.update(performance=os.getenv("PERFORMANCE") == "1",
+                   backend=os.getenv("BACKEND", "openssl"),
+                   early=int(os.getenv("EARLY", "2048")))
+    save("native-dialer/profile.json", profile)
     os.chmod("native-dialer/profile.json", 0o600)
     if os.getenv("ANI_RECOVERY") or reset:
-        save("native-dialer/ani.json", dict(version=1, recovery=True,recovery_urgent=bool(os.getenv("ANI_OOB"))))
+        settings = dict(version=1, recovery=True, recovery_urgent=bool(os.getenv("ANI_OOB")))
+        if "ANI_TEST_PREFIX" in os.environ:
+            settings["recovery_split_prefix"] = os.environ["ANI_TEST_PREFIX"] == "1"
+        save("native-dialer/ani.json", settings)
         os.chmod("native-dialer/ani.json", 0o600)
     env = dict(XDG_CONFIG_HOME=root, SSL_CERT_FILE=os.path.abspath("cert"))
     if os.getenv("UNTRUSTED"):

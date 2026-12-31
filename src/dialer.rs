@@ -164,6 +164,7 @@ async fn transport(
         let port = p.tls_port.context("ECH and pcs require managed Xray TLS")?;
         let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
         tcp.set_nodelay(true)?;
+        crate::lab_event("bridge");
         return Ok(Box::new(tcp));
     }
     if let Some(engine) = ani {
@@ -192,10 +193,11 @@ async fn session(
     p: Arc<Profile>,
     c: tls::Connector,
     ani: Option<Arc<Engine>>,
+    drivers: Drivers,
 ) -> Result<()> {
     let ani = ani.as_deref();
     if p.xhttp {
-        return xhttp::session(local, m, &p, &c, ani).await;
+        return xhttp::session(local, m, &p, &c, ani, drivers).await;
     }
     let open = async {
         let req = request(m, &p.url())?;
@@ -232,15 +234,41 @@ async fn session(
     .await;
     result
 }
+
+type Drivers = Arc<std::sync::Mutex<JoinSet<()>>>;
+#[derive(Default)]
+pub struct Sessions {
+    tasks: JoinSet<()>,
+    drivers: Drivers,
+}
+impl Sessions {
+    pub async fn shutdown(&mut self) {
+        self.tasks.shutdown().await;
+        let mut drivers = std::mem::take(&mut *self.drivers.lock().unwrap());
+        drivers.shutdown().await;
+        crate::lab_event("drivers_joined");
+    }
+}
 pub async fn run(
     port: u16,
     p: Profile,
     health: tokio::sync::watch::Sender<(&'static str, usize)>,
 ) -> Result<()> {
-    let ani = Engine::recovery().await?;
+    let mut sessions = Sessions::default();
+    let result = run_owned(port, p, health, &mut sessions).await;
+    sessions.shutdown().await;
+    result
+}
+pub async fn run_owned(
+    port: u16,
+    p: Profile,
+    health: tokio::sync::watch::Sender<(&'static str, usize)>,
+    sessions: &mut Sessions,
+) -> Result<()> {
+    let ani = Engine::recovery(&p).await?;
     let c = p.backend.build()?;
     let p = Arc::new(p);
-    let mut tasks = JoinSet::new();
+    let tasks = &mut sessions.tasks;
 
     loop {
         while tasks.try_join_next().is_some() {}
@@ -278,8 +306,9 @@ pub async fn run(
                     continue;
                 }
                 let (p, c, ani) = (p.clone(), c.clone(), ani.clone());
+                let drivers = sessions.drivers.clone();
                 tasks.spawn(async move {
-                    if let Err(err) = session(ws, m, p, c, ani).await {
+                    if let Err(err) = session(ws, m, p, c, ani, drivers).await {
                         log_end(err);
                     }
                 });

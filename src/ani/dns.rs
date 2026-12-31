@@ -4,11 +4,11 @@ use hickory_resolver::{
     config::{LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig},
     net::runtime::TokioRuntimeProvider,
 };
-pub(super) struct Resolver(Option<TokioResolver>);
+pub(super) struct Resolver(Option<TokioResolver>, Option<app_dns::Client>);
 impl Resolver {
     pub fn new(policy: Option<&settings::EncryptedDns>) -> Result<Self> {
         let Some(p) = policy else {
-            return Ok(Self(None));
+            return Ok(Self(None, None));
         };
         let servers = p
             .addresses
@@ -31,9 +31,18 @@ impl Resolver {
         opts.cache_size = 256;
         opts.positive_max_ttl = Some(Duration::from_secs(300));
         opts.negative_max_ttl = Some(Duration::from_secs(30));
-        Ok(Self(Some(builder.build()?)))
+        Ok(Self(Some(builder.build()?), None))
+    }
+    pub fn direct(dir: &std::path::Path, policy: Option<&settings::EncryptedDns>) -> Result<Self> {
+        match app_dns::Client::load(dir)? {
+            Some(c) => Ok(Self(None, Some(c))),
+            None => Self::new(policy),
+        }
     }
     pub async fn lookup(&self, host: &str, port: u16) -> Attempt<Vec<SocketAddr>> {
+        if let Some(c) = &self.1 {
+            return timed(Stage::Dns, c.resolve(host, port)).await;
+        }
         let Some(r) = &self.0 else {
             return addresses(host, port).await;
         };

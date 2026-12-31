@@ -136,6 +136,9 @@ impl Engine {
     // Retain the permit until commit so later reads observe the queued success.
     pub(super) async fn record_success(&self, key: &str, start: Instant) {
         let ms = start.elapsed().as_millis() as u64;
+        let Some(outcome) = self.plan.observe(None).outcome() else {
+            return;
+        };
         let permit = self
             .disk
             .clone()
@@ -146,14 +149,22 @@ impl Engine {
         let key = serde_json::to_string(&(&self.settings.network, key)).expect("string pair");
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            if let Err(e) = transaction(&dir, key, Some((ms, None))) {
+            if let Err(e) = transaction(&dir, key, Some((ms, outcome.err()))) {
                 eprintln!("ANI profile write failed: {e}")
             }
         });
     }
-    pub(super) async fn record(&self, key: &str, start: Instant, kind: Option<Kind>) {
+    pub(super) async fn record(
+        &self,
+        key: &str,
+        start: Instant,
+        evidence: observation::SetupEvidence,
+    ) {
         let ms = start.elapsed().as_millis() as u64;
-        if let Err(e) = self.stats(key, Some((ms, kind))).await {
+        let Some(outcome) = evidence.outcome() else {
+            return;
+        };
+        if let Err(e) = self.stats(key, Some((ms, outcome.err()))).await {
             eprintln!("ANI profile write failed: {e}")
         }
     }

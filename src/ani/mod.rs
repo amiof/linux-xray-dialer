@@ -1,6 +1,10 @@
+pub mod app_dns;
+pub mod backend;
 mod direct;
 mod dns;
 mod hello;
+pub mod manual;
+mod observation;
 pub mod recovery;
 mod store;
 use anyhow::{Context, Result, ensure};
@@ -23,27 +27,45 @@ use settings::Settings;
 pub struct Engine {
     dir: PathBuf,
     settings: Settings,
+    plan: backend::Plan,
     trial: tokio::sync::Mutex<()>,
     disk: Arc<tokio::sync::Semaphore>,
 }
 impl Engine {
-    async fn load() -> Result<Option<Arc<Self>>> {
-        tokio::task::spawn_blocking(|| {
+    async fn load(profile: Option<&crate::Profile>) -> Result<Option<Arc<Self>>> {
+        let (dir, settings) = tokio::task::spawn_blocking(|| -> Result<_> {
             let dir = crate::directory()?;
-            let Some(settings) = settings::read(&dir)? else {
-                return Ok(None);
-            };
-            Ok(Some(Arc::new(Self {
-                dir,
-                settings,
-                trial: Default::default(),
-                disk: Arc::new(tokio::sync::Semaphore::new(1)),
-            })))
+            let settings = settings::read(&dir)?;
+            Ok((dir, settings))
         })
-        .await?
+        .await??;
+        let generation = backend::next_generation();
+        let plan = match profile {
+            Some(p) => {
+                let plan = backend::Plan::xray(p, settings.as_ref(), generation)?;
+                if !plan.recovery_requested() {
+                    return Ok(None);
+                }
+                plan
+            }
+            None => {
+                let Some(s) = &settings else { return Ok(None) };
+                backend::Plan::direct(
+                    s.direct.as_ref().context("direct mode disabled")?,
+                    generation,
+                )?
+            }
+        };
+        Ok(Some(Arc::new(Self {
+            dir,
+            settings: settings.context("missing ani.json")?,
+            plan,
+            trial: Default::default(),
+            disk: Arc::new(tokio::sync::Semaphore::new(1)),
+        })))
     }
-    pub async fn recovery() -> Result<Option<Arc<Self>>> {
-        Ok(Self::load().await?.filter(|e| e.settings.recovery))
+    pub async fn recovery(profile: &crate::Profile) -> Result<Option<Arc<Self>>> {
+        Self::load(Some(profile)).await
     }
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

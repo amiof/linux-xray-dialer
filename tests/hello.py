@@ -45,7 +45,12 @@ def inspect(record, server=False):
         print(name, value, flush=True)
 
 
-def observe(stack, port, reset=False):
+def check_oob(peer):
+    assert select.select([], [], [peer], 3)[2], "missing TCP urgent data"
+    assert peer.recv(1, socket.MSG_OOB) == b"a"
+
+
+def observe(stack, port, reset=False, oob=False):
     seen = threading.Event()
 
     class Proxy(socketserver.BaseRequestHandler):
@@ -56,6 +61,8 @@ def observe(stack, port, reset=False):
                 self.request.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
                 self.request.close()
                 return
+            if reset and oob:
+                check_oob(self.request)
             with socket.create_connection(("127.0.0.1", port)) as upstream:
                 if not seen.is_set():
                     seen.set()

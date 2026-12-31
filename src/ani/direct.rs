@@ -87,6 +87,42 @@ fn public_address(ip: IpAddr) -> bool {
         }
     }
 }
+async fn direct_connect(addr: SocketAddr, mss: Option<u16>) -> Attempt<TcpStream> {
+    let Some(mss) = mss else {
+        return connect(&[addr]).await;
+    };
+    timed(Stage::Tcp, async {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            use tokio::net::TcpSocket;
+            let socket = if addr.is_ipv4() {
+                TcpSocket::new_v4()?
+            } else {
+                TcpSocket::new_v6()?
+            };
+            let value = libc::c_int::from(mss);
+            // SAFETY: socket and integer remain live for this synchronous call.
+            let rc = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::IPPROTO_TCP,
+                    libc::TCP_MAXSEG,
+                    std::ptr::from_ref(&value).cast(),
+                    std::mem::size_of_val(&value) as libc::socklen_t,
+                )
+            };
+            if rc != 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            Ok(socket.connect(addr).await?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("TCP MSS {mss} requires Linux")
+    })
+    .await
+}
+
 impl Engine {
     async fn dial(
         &self,
@@ -100,8 +136,12 @@ impl Engine {
             match resolver.lookup(host, port).await {
                 Ok(a) => a,
                 Err(f) => {
-                    self.record(&format!("direct/{host}/{port}/dns"), start, Some(f.kind))
-                        .await;
+                    self.record(
+                        &format!("direct/{host}/{port}/dns"),
+                        start,
+                        self.plan.observe(Some(&f)),
+                    )
+                    .await;
                     return Err(f);
                 }
             }
@@ -110,6 +150,10 @@ impl Engine {
         };
         let config = self.settings.direct.as_ref().unwrap();
         let key = format!("direct/{host}/{port}/{addrs:?}");
+        let key = match config.tcp_mss {
+            Some(mss) => format!("{key}/mss-{mss}"),
+            None => key,
+        };
         let mut candidates = Vec::new();
         for addr in &addrs {
             if !config.hosts.contains_key(host) && !public_address(addr.ip()) {
@@ -137,8 +181,8 @@ impl Engine {
         let mut last = None;
         for (_, addr, id) in candidates {
             let start = Instant::now();
-            let result = connect(&[addr]).await;
-            self.record(&id, start, result.as_ref().err().map(|f| f.kind))
+            let result = direct_connect(addr, config.tcp_mss).await;
+            self.record(&id, start, self.plan.observe(result.as_ref().err()))
                 .await;
             match result {
                 Ok(stream) => return Ok(stream),
@@ -217,7 +261,7 @@ impl Engine {
     }
 }
 // Only reframe a complete initial ClientHello record. Preserve trailing records verbatim.
-fn split_record(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+fn hello_len(data: &[u8]) -> Option<usize> {
     if data.len() < 9 || data[0] != 22 || data[1] != 3 || !matches!(data[2], 1..=3) || data[5] != 1
     {
         return None;
@@ -230,6 +274,36 @@ fn split_record(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     {
         return None;
     }
+    Some(len)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct WriteOptions {
+    urgent: bool,
+    early: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RecordMode {
+    Off,
+    Split,
+    Multi(usize),
+}
+
+pub(super) fn multi_record(data: &[u8], size: usize) -> Option<Vec<u8>> {
+    let end = 5 + hello_len(data)?;
+    let mut wire = Vec::with_capacity(data.len() + (end / size) * 5);
+    for part in data[5..end].chunks(size) {
+        wire.extend_from_slice(&data[..3]);
+        wire.extend_from_slice(&(part.len() as u16).to_be_bytes());
+        wire.extend_from_slice(part);
+    }
+    wire.extend_from_slice(&data[end..]);
+    Some(wire)
+}
+
+fn split_record(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let len = hello_len(data)?;
     let mut first = data[..6].to_vec();
     first[3..5].copy_from_slice(&1u16.to_be_bytes());
     let mut rest = data[..3].to_vec();
@@ -255,14 +329,26 @@ async fn pump(
         activity.send_replace(Instant::now());
     }
 }
+// Send the TLS header and first payload byte separately.
+// This changes write boundaries only, never the handshake bytes.
+async fn write_prefix(w: &mut (impl AsyncWrite + Unpin), data: &[u8]) -> io::Result<()> {
+    if data.len() <= 6 {
+        return w.write_all(data).await;
+    }
+    w.write_all(&data[..6]).await?;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    w.write_all(&data[6..]).await
+}
+
 async fn upload(
     mut r: impl AsyncRead + Unpin,
     mut w: tokio::net::tcp::OwnedWriteHalf,
-    split: bool,
-    urgent: bool,
+    split: RecordMode,
+    options: WriteOptions,
     tx: &tokio::sync::watch::Sender<Instant>,
 ) -> io::Result<u64> {
-    if !split && !urgent {
+    let manual = super::manual::selected().map_err(io::Error::other)?;
+    if split == RecordMode::Off && !options.urgent && !options.early && manual.is_none() {
         return pump(r, w, tx).await;
     }
     let mut buf = vec![0; 8192];
@@ -290,20 +376,62 @@ async fn upload(
         result?
     }
     let data = &buf[..n];
-    if let Some((first, rest)) = split.then(|| split_record(data)).flatten() {
-        w.write_all(&first).await?;
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        w.write_all(&rest).await?;
+    if let RecordMode::Multi(size) = split
+        && let Some(wire) = multi_record(data, size)
+    {
+        if options.early {
+            write_prefix(&mut w, &wire).await?;
+        } else {
+            w.write_all(&wire).await?;
+        }
+    } else if let Some((first, rest)) = manual
+        .and_then(|op| super::manual::split(data, op))
+        .or_else(|| {
+            (split == RecordMode::Split)
+                .then(|| split_record(data))
+                .flatten()
+        })
+    {
+        // Split Hello already produces a six-byte first record. Apply the
+        // early write to its continuation too, preserving both record lengths.
+        if options.early {
+            write_prefix(&mut w, &first).await?;
+        } else {
+            w.write_all(&first).await?;
+        }
+        if options.early || manual.is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if options.early && split == RecordMode::Split && manual.is_none() {
+            write_prefix(&mut w, &rest).await?;
+        } else {
+            w.write_all(&rest).await?;
+        }
     } else {
         #[cfg(target_os = "linux")]
-        let data = if let Some(pos) = urgent.then(|| hello::sni_offset(data)).flatten() {
-            w.write_all(&data[..pos]).await?;
+        let data = if options.urgent
+            && let Some(pos) = hello::sni_offset(data)
+        {
+            if options.early {
+                write_prefix(&mut w, &data[..pos]).await?;
+            } else {
+                w.write_all(&data[..pos]).await?;
+            }
             hello::urgent(w.as_ref()).await?;
             &data[pos..]
         } else {
             data
         };
-        w.write_all(data).await?;
+        if options.early
+            && !options.urgent
+            && split == RecordMode::Off
+            && manual.is_none()
+            && hello_len(data).is_some()
+        {
+            write_prefix(&mut w, data).await?;
+        } else {
+            w.write_all(data).await?;
+        }
     }
     drop(buf);
     if n > 0 {
@@ -315,17 +443,21 @@ async fn relay(
     client: Client,
     remote: TcpStream,
     idle: Duration,
-    split: bool,
-    urgent: bool,
+    split: RecordMode,
+    options: WriteOptions,
 ) -> Result<()> {
-    if split || urgent {
+    if split != RecordMode::Off
+        || options.urgent
+        || options.early
+        || super::manual::selected()?.is_some()
+    {
         remote.set_nodelay(true)?
     }
     let (cr, cw) = tokio::io::split(client);
     let (rr, rw) = remote.into_split();
     let start = Instant::now();
     let (tx, mut rx) = tokio::sync::watch::channel(start);
-    let copy = async { tokio::try_join!(upload(cr, rw, split, urgent, &tx), pump(rr, cw, &tx)) };
+    let copy = async { tokio::try_join!(upload(cr, rw, split, options, &tx), pump(rr, cw, &tx)) };
     tokio::pin!(copy);
     loop {
         tokio::select! {
@@ -354,24 +486,74 @@ async fn accept(l: &Option<TcpListener>) -> io::Result<TcpStream> {
     }
 }
 pub async fn serve(desktop: bool) -> Result<()> {
-    let e = Engine::load().await?.context("missing ani.json")?;
+    let e = Engine::load(None).await?.context("missing ani.json")?;
     let d = e.settings.direct.as_ref().context("direct mode disabled")?;
-    let resolver = Arc::new(dns::Resolver::new(d.encrypted_dns.as_ref())?);
-    let socks = bind(d.socks5).await?;
-    let http = bind(d.http_connect).await?;
-    let mut tasks = JoinSet::new();
-    #[cfg(unix)]
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    if desktop {
-        println!("ready");
-    }
+    let split = if !e.plan.has(backend::Operation::SplitRecord) {
+        RecordMode::Off
+    } else if d.multi_record {
+        RecordMode::Multi(usize::from(d.record_size.unwrap_or(32)))
+    } else {
+        RecordMode::Split
+    };
+    let options = WriteOptions {
+        urgent: e.plan.has(backend::Operation::UrgentSni),
+        early: d.split_prefix.unwrap_or(
+            d.oob_split_prefix
+                || split == RecordMode::Split
+                || super::manual::selected()?.is_some(),
+        ),
+    };
+    let resolver = Arc::new(dns::Resolver::direct(&e.dir, d.encrypted_dns.as_ref())?);
     let parent = async {
         if !desktop {
             return std::future::pending::<()>().await;
         }
+        #[cfg(unix)]
+        if let Ok(fd) = std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned()
+            && let Ok(mut pipe) = tokio::net::unix::pipe::Receiver::from_owned_fd(fd)
+        {
+            let _ = pipe.read_u8().await;
+            return;
+        }
+        #[cfg(unix)]
+        loop {
+            let mut poll = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll borrows a single live descriptor entry synchronously.
+            if unsafe { libc::poll(&mut poll, 1, 0) } != 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        #[cfg(not(unix))]
         let _ = tokio::io::stdin().read_u8().await;
     };
     tokio::pin!(parent);
+
+    let socks = tokio::select! {biased; _=&mut parent=>return Ok(()),r=bind(d.socks5)=>r?};
+    let http = tokio::select! {biased; _=&mut parent=>return Ok(()),r=bind(d.http_connect)=>r?};
+    let mut tasks = JoinSet::new();
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    if desktop {
+        #[cfg(unix)]
+        {
+            let mut poll = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: inspect the inherited cancellation pipe before publishing.
+            if unsafe { libc::poll(&mut poll, 1, 0) } != 0 {
+                return Ok(());
+            }
+        }
+        use std::io::Write;
+        writeln!(std::io::stdout().lock(), "ready")?;
+    }
     let stop = async {
         #[cfg(unix)]
         tokio::select! {_=term.recv()=>{},_=tokio::signal::ctrl_c()=>{}}
@@ -379,48 +561,54 @@ pub async fn serve(desktop: bool) -> Result<()> {
         let _ = tokio::signal::ctrl_c().await;
     };
     tokio::pin!(stop);
-    loop {
-        let (stream, is_socks) = tokio::select! {
-            _ = &mut stop => break,
-            _ = &mut parent => break,
-            Some(res) = tasks.join_next(), if !tasks.is_empty() => { res?; continue },
-            s = accept(&socks), if tasks.len() < 256 => (s?,true),
-            s = accept(&http), if tasks.len() < 256 => (s?,false)
-        };
-        let engine = e.clone();
-        let resolver = resolver.clone();
-        tasks.spawn(async move {
-            let mut client = BufReader::new(stream);
-            let result = async {
-                let remote = timeout(
-                    Duration::from_secs(16),
-                    engine.setup(&mut client, is_socks, &resolver),
-                )
-                .await
-                .map_err(|e| Failure::new(Stage::Transport, Kind::Timeout, e.into()).report())??;
-                relay(
-                    client,
-                    remote,
-                    Duration::from_secs(300),
-                    engine.settings.direct.as_ref().unwrap().split_hello,
-                    engine.settings.direct.as_ref().unwrap().urgent_sni,
-                )
-                .await
-            }
-            .await;
-            if let Err(e) = result {
-                eprintln!("ANI direct: {e}")
-            }
-        });
+    let result: Result<()> = async {
+        loop {
+            let (stream, is_socks) = tokio::select! {
+                _ = &mut stop => break,
+                _ = &mut parent => break,
+                Some(res) = tasks.join_next(), if !tasks.is_empty() => { res?; continue },
+                s = accept(&socks), if tasks.len() < 256 => (s?,true),
+                s = accept(&http), if tasks.len() < 256 => (s?,false)
+            };
+            let engine = e.clone();
+            let resolver = resolver.clone();
+            tasks.spawn(async move {
+                let mut client = BufReader::new(stream);
+                let result = async {
+                    let remote = timeout(
+                        Duration::from_secs(16),
+                        engine.setup(&mut client, is_socks, &resolver),
+                    )
+                    .await
+                    .map_err(|e| {
+                        Failure::new(Stage::Transport, Kind::Timeout, e.into()).report()
+                    })??;
+                    relay(client, remote, Duration::from_secs(300), split, options).await
+                }
+                .await;
+                if let Err(e) = result {
+                    eprintln!("ANI direct: {e}")
+                }
+            });
+        }
+        Ok(())
     }
+    .await;
+    crate::lab_event("cancel");
     drop((socks, http));
-    if timeout(Duration::from_secs(2), tasks.join_all())
-        .await
-        .is_err()
+    crate::lab_event("drain");
+    if timeout(Duration::from_secs(2), async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
     {
-        eprintln!("ANI shutdown deadline reached")
+        eprintln!("ANI shutdown deadline reached");
+        crate::lab_event("abort");
+        tasks.shutdown().await;
     }
-    Ok(())
+    crate::lab_event("joined");
+    result
 }
 
 #[cfg(test)]
@@ -445,6 +633,25 @@ mod tests {
         input.extend(0..38);
         input.extend([20, 3, 3, 0, 1, 1]);
         assert!(split_record(&input[..46]).is_none());
+        assert!(multi_record(&input[..46], 32).is_none());
+        for size in [1, 8, 16, 32, 42, 64, 4096] {
+            let wire = multi_record(&input, size).unwrap();
+            let mut rest = wire.as_slice();
+            for expected in input[5..47].chunks(size) {
+                assert_eq!(rest[..3], input[..3]);
+                assert_eq!(
+                    u16::from_be_bytes([rest[3], rest[4]]) as usize,
+                    expected.len()
+                );
+                assert_eq!(&rest[5..5 + expected.len()], expected);
+                rest = &rest[5 + expected.len()..];
+            }
+            assert_eq!(rest, &input[47..]);
+        }
+        let wire = multi_record(&input, 32).unwrap();
+        assert_eq!(&wire[..5], &[22, 3, 1, 0, 32]);
+        assert_eq!(&wire[37..42], &[22, 3, 1, 0, 10]);
+        assert_eq!([&wire[5..37], &wire[42..]].concat(), input[5..]);
         let (a, b) = split_record(&input).unwrap();
         assert_eq!(a, [22, 3, 1, 0, 1, 1]);
         assert_eq!(&b[..5], &[22, 3, 1, 0, 41]);
@@ -453,6 +660,59 @@ mod tests {
         assert!(split_record(&input).is_none());
     }
     use super::*;
+    #[tokio::test]
+    async fn early_write_preserves_prefix_and_reports_closed_peer() {
+        let mut bytes = Vec::new();
+        let input = [22, 3, 1, 0, 80, 1, 0, 0, 76];
+        for len in [0, 5, 6, 9] {
+            bytes.clear();
+            write_prefix(&mut bytes, &input[..len]).await.unwrap();
+            assert_eq!(bytes, input[..len]);
+        }
+        let (mut writer, reader) = tokio::io::duplex(6);
+        let send = write_prefix(&mut writer, &input);
+        let receive = async move {
+            let mut reader = reader;
+            let mut header = [0; 6];
+            reader.read_exact(&mut header).await.unwrap();
+            assert_eq!(header, input[..6]);
+        };
+        let (result, ()) = tokio::join!(send, receive);
+        assert!(result.is_err());
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn direct_mss_limits_outgoing_socket_only() {
+        use std::os::fd::AsRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for limit in [Some(96), None] {
+            let socket = direct_connect(listener.local_addr().unwrap(), limit)
+                .await
+                .map_err(Failure::report)
+                .unwrap();
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut size = 0i32;
+            let mut len = std::mem::size_of_val(&size) as libc::socklen_t;
+            // SAFETY: size and its length are writable for the duration of getsockopt.
+            let rc = unsafe {
+                libc::getsockopt(
+                    socket.as_raw_fd(),
+                    libc::IPPROTO_TCP,
+                    libc::TCP_MAXSEG,
+                    std::ptr::from_mut(&mut size).cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0);
+            assert!(size > 0);
+            assert_eq!(size <= 96, limit.is_some());
+            let mut socket = socket;
+            socket.write_all(&[42; 1024]).await.unwrap();
+            let mut data = [0; 1024];
+            peer.read_exact(&mut data).await.unwrap();
+            assert_eq!(data, [42; 1024]);
+        }
+    }
     async fn pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let a = TcpStream::connect(listener.local_addr().unwrap())
@@ -472,8 +732,11 @@ mod tests {
                 BufReader::new(local),
                 upstream,
                 Duration::from_millis(40),
-                false,
-                false,
+                RecordMode::Off,
+                WriteOptions {
+                    urgent: false,
+                    early: false,
+                },
             )
             .await
             .unwrap_err();

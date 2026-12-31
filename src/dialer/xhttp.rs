@@ -85,6 +85,7 @@ pub(super) async fn session(
     p: &Profile,
     c: &tls::Connector,
     ani: Option<&Engine>,
+    drivers: super::Drivers,
 ) -> Result<()> {
     let (req, get) = match parse(m, p) {
         Ok(v) => v,
@@ -116,7 +117,16 @@ pub(super) async fn session(
             }
         };
         let (mut tx, conn) = http1::handshake(io).await.map_err(classify)?;
-        let driver = tokio::spawn(conn);
+        let driver = {
+            let mut set = drivers.lock().unwrap();
+            while set.try_join_next().is_some() {}
+            let done = Completed;
+            crate::lab_event("driver");
+            set.spawn(async move {
+                let _done = done;
+                let _ = conn.await;
+            })
+        };
         let guard = Driver(driver);
         let response = tx
             .send_request(req.map(|_| Full::new(body)))
@@ -166,9 +176,16 @@ pub(super) async fn session(
     ws.close(None).await?;
     Ok(())
 }
-struct Driver(tokio::task::JoinHandle<Result<(), hyper::Error>>);
+struct Completed;
+impl Drop for Completed {
+    fn drop(&mut self) {
+        crate::lab_event("driver_done")
+    }
+}
+struct Driver(tokio::task::AbortHandle);
 impl Drop for Driver {
     fn drop(&mut self) {
+        crate::lab_event("driver_abort");
         self.0.abort();
     }
 }

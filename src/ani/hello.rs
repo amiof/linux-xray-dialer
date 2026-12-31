@@ -126,13 +126,17 @@ mod linux {
         socket: TcpStream,
         remaining: Option<usize>,
         started: bool,
+        prefix: usize,
+        delay: Option<Pin<Box<tokio::time::Sleep>>>,
     }
     impl UrgentHello {
-        pub fn new(socket: TcpStream) -> Self {
+        pub fn new(socket: TcpStream, early: bool) -> Self {
             Self {
                 socket,
                 remaining: None,
                 started: false,
+                prefix: if early { 6 } else { 0 },
+                delay: None,
             }
         }
     }
@@ -164,12 +168,29 @@ mod linux {
                     )));
                 }
             }
+            if let Some(timer) = &mut self.delay {
+                ready!(timer.as_mut().poll(cx));
+                self.delay = None;
+            }
             if let Some(left) = self.remaining {
                 if left > 0 {
+                    let limit = if self.prefix > 0 {
+                        left.min(self.prefix)
+                    } else {
+                        left
+                    };
                     let n = ready!(
-                        Pin::new(&mut self.socket).poll_write(cx, &buf[..left.min(buf.len())])
+                        Pin::new(&mut self.socket).poll_write(cx, &buf[..limit.min(buf.len())])
                     )?;
                     self.remaining = Some(left - n);
+                    if self.prefix > 0 {
+                        self.prefix -= n;
+                        if self.prefix == 0 {
+                            self.delay = Some(Box::pin(tokio::time::sleep(
+                                std::time::Duration::from_millis(5),
+                            )));
+                        }
+                    }
                     return Poll::Ready(Ok(n));
                 }
                 loop {
@@ -209,6 +230,17 @@ mod tests {
         hs.extend([0, 0, 2, 19, 1, 1, 0, 0, 13, 0, 0, 0, 9, 0, 7, 0, 0, 4]);
         hs.extend(b"test");
         hs[3] = (hs.len() - 4) as u8;
+        let mut wire = vec![22, 3, 1, 0, hs.len() as u8];
+        wire.extend(&hs);
+        wire.extend(b"tail");
+        use super::super::{backend::Operation, manual};
+        let (first, rest) = manual::split(&wire, Operation::SniRecord).unwrap();
+        assert!(first.ends_with(b"t"));
+        assert_eq!([&first[5..], &rest[5..]].concat(), wire[5..]);
+        assert_eq!(rest[4], 3);
+        let (first, rest) = manual::split(&wire, Operation::SniWrite).unwrap();
+        assert!(first.ends_with(b"t"));
+        assert_eq!([first, rest].concat(), wire);
         for cut in 1..hs.len() {
             let mut data = vec![];
             for part in [&hs[..cut], &hs[cut..]] {

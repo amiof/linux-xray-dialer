@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
     assert subprocess.run([binary, "direct"], env=env, timeout=3).returncode != 0
     config.write_text(json.dumps(dict(version=1, direct=dict(
         socks5="%s:%s" % ports[0], http_connect="%s:%s" % ports[1],
-        system_dns=True, hosts={"echo.test": ["127.0.0.1"], "localhost": []}))))
+        urgent_sni=bool(os.getenv("ANI_OOB")), split_prefix=bool(os.getenv("ANI_OOB_PREFIX")), system_dns=True, hosts={"echo.test": ["127.0.0.1"], "localhost": []}))))
     config.chmod(0o600)
     proc = subprocess.Popen([binary, "direct"], env=env)
     stack.callback(proc.wait, 6)
@@ -95,6 +95,28 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
     with socket.create_connection(ports[1], timeout=3) as denied:
         denied.sendall(b"CONNECT denied.invalid:443 HTTP/1.1\r\n\r\n")
         assert denied.recv(128).startswith(b"HTTP/1.1 403")
+    if os.getenv("ANI_OOB"):
+        import ssl
+        from hello import check_oob
+
+        outgoing = ssl.MemoryBIO()
+        tls = ssl.create_default_context().wrap_bio(
+            ssl.MemoryBIO(), outgoing, server_hostname="echo.test"
+        )
+        with contextlib.suppress(ssl.SSLWantReadError):
+            tls.do_handshake()
+        hello = outgoing.read()
+        with socket.create_server(local) as listener, socket.create_connection(ports[1], timeout=5) as client_socket:
+            listener.settimeout(5)
+            dest = listener.getsockname()[1]
+            client_socket.sendall(f"CONNECT echo.test:{dest} HTTP/1.1\r\n\r\n".encode())
+            reply = b"HTTP/1.1 200 Connection Established\r\n\r\n"
+            assert receive(client_socket, len(reply)) == reply
+            with listener.accept()[0] as peer:
+                peer.settimeout(5)
+                client_socket.sendall(hello)
+                check_oob(peer)
+                assert receive(peer, len(hello)) == hello
     n = 16
     barrier = threading.Barrier(n)
     start = time.monotonic()
@@ -106,7 +128,7 @@ with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
     print("clients", n, "median ms", statistics.median(times), "MiB/s", n / elapsed,
           "peak KiB", rss, "cpu s", (int(stat[13]) + int(stat[14])) / os.sysconf("SC_CLK_TCK"))
     state = json.loads((folder / "ani-state.json").read_text())
-    assert sum(s["ok"] for s in state["entries"].values()) == n
+    assert sum(s["ok"] for s in state["entries"].values()) == n + int(bool(os.getenv("ANI_OOB")))
     proc.terminate()
     assert proc.wait(5) == 0
     assert slow.recv(1) == b""

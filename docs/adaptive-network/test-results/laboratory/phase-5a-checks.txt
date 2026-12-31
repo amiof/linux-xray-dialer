@@ -1,0 +1,90 @@
+BEFORE
+fmt core
+exit 0, no output
+fmt desktop
+exit 0, no output
+build core
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.12s
+test core
+Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+strict clippy core
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+test desktop
+Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+strict clippy desktop
+src/main.rs:607:13: error: this `if` statement can be collapsed
+src/main.rs:619:13: error: this `if` statement can be collapsed
+src/main.rs:620:17: error: this `if` statement can be collapsed
+JS syntax
+exit 0, no output
+Python diagnostics
+Ran 9 tests in 3.664s
+OK
+FINAL
+fmt core
+exit 0, no output
+fmt desktop
+exit 0, no output
+build core
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+test core
+Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+strict clippy core
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.11s
+test desktop
+Finished `test` profile [unoptimized + debuginfo] target(s) in 0.55s
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+strict clippy desktop
+src/main.rs:607:13: error: this `if` statement can be collapsed
+src/main.rs:619:13: error: this `if` statement can be collapsed
+src/main.rs:620:17: error: this `if` statement can be collapsed
+JS syntax
+exit 0, no output
+Python diagnostics
+Ran 9 tests in 3.839s
+OK
+FINAL LOOPBACK EXCERPTS (last four lines per WS/XHTTP run and three per Direct run)
+loopback 
+{"event":"ready"}
+{"event":"stopped"}
+openssl cpu s 0.52 peak KiB 22056 max ms 10.49104300000181 median ms 6.67162699983237 MiB/s 5.139085332834416
+loopback BACKEND=rustls
+{"event":"ready"}
+{"event":"session_ended","kind":"unclean_close","direction":"to_upstream"}
+{"event":"stopped"}
+rustls cpu s 0.76 peak KiB 19624 max ms 14.070992000597471 median ms 7.55901049979002 MiB/s 4.951292319401604
+loopback ANI_RESET=1
+{"stage":"Tls","kind":"Reset","at":1798653267,"retryable":true,"confidence":"high","next":"check endpoint reachability"}
+{"event":"session_ended","kind":"unclean_close","direction":"to_upstream"}
+{"event":"stopped"}
+Recovered after one TLS reset
+loopback ANI_RESET=1 ANI_OOB=1
+{"event":"ready"}
+{"stage":"Tls","kind":"Reset","at":1798653269,"retryable":true,"confidence":"high","next":"check endpoint reachability"}
+{"event":"stopped"}
+Recovered after one TLS reset
+loopback ANI_XHTTP=1 ANI_RECOVERY=1
+{"event":"ready"}
+{"event":"session_ended","kind":"ws","direction":"setup"}
+{"event":"stopped"}
+XHTTP upload and download verified
+loopback UNTRUSTED=1
+2026/12/30 21:24:33.305906 http: TLS handshake error from loopback: local error: tls: bad record MAC
+{"event":"session_ended","kind":"setup_or_timeout","direction":"setup"}
+{"event":"stopped"}
+Untrusted certificate connection rejected
+direct 
+{"up":1048577,"down":1048577}
+ANI shutdown deadline reached
+clients 16 median ms 26.89416449993587 MiB/s 11.07312359180315 peak KiB 19192 cpu s 0.2
+direct ANI_OOB=1
+{"up":1048577,"down":1048577}
+ANI shutdown deadline reached
+clients 16 median ms 23.458695500266913 MiB/s 10.163192807013374 peak KiB 19300 cpu s 0.23
+

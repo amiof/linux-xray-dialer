@@ -21,9 +21,12 @@ struct App {
     dir: PathBuf,
     selected: Mutex<PathBuf>,
     resume: Mutex<Option<String>>,
-    direct: std::sync::Arc<Mutex<Option<std::process::Child>>>,
+    direct: std::sync::Arc<ani::Controller>,
 }
 fn cli(action: &str, file: Option<&Path>) -> Result<String, String> {
+    cli_method(action, file, None)
+}
+fn cli_method(action: &str, file: Option<&Path>, method: Option<&str>) -> Result<String, String> {
     let exe = std::env::current_exe()
         .map_err(err)?
         .with_file_name(format!("native-dialer{}", std::env::consts::EXE_SUFFIX));
@@ -33,6 +36,7 @@ fn cli(action: &str, file: Option<&Path>) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
+    ani::apply_method(&mut cmd, method)?;
     cmd.arg(action);
     if let Some(path) = file {
         cmd.arg("--config").arg(path);
@@ -192,22 +196,47 @@ fn remember(path: &Path, core: &str, exe: &Value) -> Result<(), String> {
     write_json(path, &config)
 }
 #[tauri::command]
-async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>) -> Reply {
+async fn control(
+    app: tauri::State<'_, App>,
+    action: String,
+    data: Option<Value>,
+    request_id: Option<u64>,
+    method: Option<String>,
+) -> Reply {
     let mut path = app.selected.lock().map_err(err)?.clone();
     match action.as_str() {
-        "ani" | "aniRecovery" | "aniRecoveryUrgent" | "aniStart" | "aniStop" => {
+        "appDns" => return Ok(json!(ani::settings::app_dns(&app.dir).map_err(err)?)),
+        "saveAppDns" => {
+            let value: Option<ani::settings::AppDns> =
+                serde_json::from_value(data.unwrap_or_default()).map_err(err)?;
+            if let Some(d) = &value {
+                d.validate().map_err(err)?;
+            }
+            write_json(&app.dir.join("app-dns.json"), &json!(value))?;
+            return Ok(json!(value));
+        }
+        "aniStatus" => return Ok(app.direct.snapshot()),
+        "ani" | "aniSave" | "aniRecovery" | "aniRecoveryUrgent" | "aniRecoveryPrefix"
+        | "aniStart" | "aniStop" => {
             let dir = app.dir.clone();
             let direct = app.direct.clone();
             return tauri::async_runtime::spawn_blocking(move || {
-                let mut child = direct.lock().map_err(err)?;
-                ani::control(&dir, &mut child, &action, data.unwrap_or_default())
+                ani::control(
+                    &dir,
+                    &direct,
+                    &action,
+                    data.unwrap_or_default(),
+                    request_id,
+                    method.as_deref(),
+                )
             })
             .await
             .map_err(err)?;
         }
         #[cfg(target_os = "linux")]
         "dnsStatus" => {
-            let custom = data.and_then(|v| v.as_bool()).unwrap_or(false);
+            let custom = ani::settings::app_dns(&app.dir).map_err(err)?.is_some()
+                || data.and_then(|v| v.as_bool()).unwrap_or(false);
             return tauri::async_runtime::spawn_blocking(move || {
                 let mut issues = Vec::new();
                 if !Path::new("/run/systemd/system").is_dir() {
@@ -479,7 +508,12 @@ async fn control(app: tauri::State<'_, App>, action: String, data: Option<Value>
         std::process::exit(0);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        cli(&action, (action != "stop").then_some(path.as_path())).map(Value::String)
+        cli_method(
+            &action,
+            (action != "stop").then_some(path.as_path()),
+            method.as_deref(),
+        )
+        .map(Value::String)
     })
     .await
     .map_err(err)?
