@@ -112,6 +112,27 @@ async fn main() -> Result<()> {
         .await?;
     }
     match cmd.as_str() {
+        "direct-test" => {
+            let host = args.next().context("missing domain")?;
+            let method = args.next().context("missing method")?;
+            let mut mss = None;
+            let mut early = false;
+            for arg in args {
+                match arg.as_str() {
+                    "early" if !early => early = true,
+                    _ if mss.is_none() => {
+                        let value = arg.parse::<u16>().context("Invalid MSS")?;
+                        ensure!(
+                            cfg!(target_os = "linux") && (88..=1460).contains(&value),
+                            "Invalid MSS"
+                        );
+                        mss = Some(value);
+                    }
+                    _ => anyhow::bail!("unexpected argument"),
+                }
+            }
+            println!("{}", ani::probe(&dir, &host, &method, mss, early).await?);
+        }
         "direct" => {
             let desktop = args.next();
             ensure!(

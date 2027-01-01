@@ -620,3 +620,81 @@ html[dir="ltr"] #facts dd { text-align: right; }
 #resolverResult, .dnsOverride { color: #87ebce; overflow-wrap: anywhere; }
 #resolverResult.failed { color: #ffad98; }
 #resolverOptions input[readonly] { opacity: .78; }
+
+#toggleTest, #closeTest { margin-inline-start: auto; padding: 3px 10px; }
+#toggleTest { color: var(--mint); font-size: 13px; }
+#toggleTest[hidden], #logDrawer.testing > h2, #logDrawer.testing > pre { display: none; }
+#testPanel { min-height: 0; padding: 2px 4px; overflow: auto; }
+#testPanel:not([hidden]) { display: flex; flex-direction: column; flex: 1; }
+#testPanel > * { flex-shrink: 0; }
+#closeTest { font-size: 20px; line-height: 1.3; }
+#testForm { display: flex; gap: 10px; }
+#testHost { flex: 1; min-width: 0; text-align: left; }
+#testOptions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 10px 0 5px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+#testOptions [hidden] { display: none; }
+#testOptions label, #testMssRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  white-space: nowrap;
+}
+#testOptions label { min-height: 38px; font-size: 14px; cursor: pointer; }
+#testOptions input[type=checkbox] {
+  appearance: none;
+  flex: none;
+  width: 19px;
+  height: 19px;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid #8ca1bb;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+#testOptions input:checked { background: var(--mint); border-color: var(--mint); }
+#testOptions input:checked::after {
+  content: "";
+  width: 5px;
+  height: 10px;
+  border: solid #092938;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+#testOptions input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+#testMssRow { margin-inline-start: auto; }
+#testMss { width: 92px; padding: 4px 8px; text-align: center; font-variant-numeric: tabular-nums; }
+#testMss:disabled { opacity: .5; }
+#testMss:invalid { border-color: #ff9eaa; }
+#testPanel small { color: var(--dim); line-height: 1.65; }
+#testResults { margin-top: 10px; overflow: auto; flex: 1 0 110px; }
+#testResults > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 42%);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 5px;
+  border-top: 1px solid var(--line);
+}
+#testResults strong {
+  display: block;
+  text-align: right;
+  font: 600 13px/1.6 monospace;
+  letter-spacing: normal;
+  color: var(--dim);
+}
+[dir=rtl] #testResults strong { text-align: left; }
+#testResults small { display: block; overflow-wrap: anywhere; font: 13px/1.65 "Vazirmatn", Tahoma, sans-serif; }
+#testResults .passed { color: var(--mint); }
+#testResults .failed { color: #ff9eaa; }

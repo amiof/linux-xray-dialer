@@ -57,6 +57,7 @@
             >
               <path d="M5 12h14M9 8l-4 4 4 4m6-8 4 4-4 4M3 5v14M21 5v14" /></svg
             ><span data-text="connection"></span>
+            <button id="toggleTest" aria-controls="logDrawer" aria-expanded="false" data-text="directTest"></button>
           </h2>
           <h3 id="host" dir="ltr">—</h3>
           <div class="quality" aria-live="polite">
@@ -128,6 +129,24 @@
           </button>
           <button id="closeLogs" data-label="close">×</button>
         </h2>
+        <section id="testPanel" hidden>
+          <h2><span data-text="directTest"></span><button id="closeTest" data-label="close">×</button></h2>
+          <form id="testForm">
+            <input id="testHost" data-label="testDomain" dir="ltr" placeholder="youtube.com" spellcheck="false" autocomplete="off" maxlength="2048" />
+            <button class="primary" id="testRun" data-text="testRun"></button>
+          </form>
+          <fieldset class="testOptions" id="testOptions" form="testForm">
+            <label id="testOobRow"><input id="testOob" type="checkbox" /> <span data-text="onlyOob"></span></label>
+            <label><input id="testEarly" type="checkbox" /> <span data-text="testEarly"></span></label>
+            <div id="testMssRow">
+              <label><input id="useTestMss" type="checkbox" /> <bdi>MSS</bdi></label>
+              <input form="testForm" id="testMss" type="number" min="88" max="1460" step="1" value="96" dir="ltr" required disabled data-label="aniMssLabel" aria-describedby="testMssRange" />
+              <small id="testMssRange" dir="ltr">88–1460</small>
+            </div>
+          </fieldset>
+          <small data-text="testHint"></small>
+          <div id="testResults" aria-live="polite"></div>
+        </section>
         <pre id="logs" dir="ltr"></pre>
       </section>
     <dialog id="rawDialog" aria-labelledby="rawTitle">

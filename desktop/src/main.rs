@@ -27,6 +27,14 @@ fn cli(action: &str, file: Option<&Path>) -> Result<String, String> {
     cli_method(action, file, None)
 }
 fn cli_method(action: &str, file: Option<&Path>, method: Option<&str>) -> Result<String, String> {
+    let mut cmd = worker_command(method)?;
+    cmd.arg(action);
+    if let Some(path) = file {
+        cmd.arg("--config").arg(path);
+    }
+    worker_output(cmd, action)
+}
+fn worker_command(method: Option<&str>) -> Result<Command, String> {
     let exe = std::env::current_exe()
         .map_err(err)?
         .with_file_name(format!("native-dialer{}", std::env::consts::EXE_SUFFIX));
@@ -37,12 +45,11 @@ fn cli_method(action: &str, file: Option<&Path>, method: Option<&str>) -> Result
         cmd.creation_flags(0x08000000);
     }
     ani::apply_method(&mut cmd, method)?;
-    cmd.arg(action);
-    if let Some(path) = file {
-        cmd.arg("--config").arg(path);
-    }
+    Ok(cmd)
+}
+fn worker_output(mut cmd: Command, _action: &str) -> Result<String, String> {
     #[cfg(windows)]
-    let o = if matches!(action, "start" | "restart") {
+    let o = if matches!(_action, "start" | "restart") {
         // A background supervisor can keep inherited pipes open after the CLI exits.
         use std::process::{Output, Stdio};
         let mut errors = tempfile::tempfile().map_err(err)?;
@@ -214,6 +221,31 @@ async fn control(
             }
             write_json(&app.dir.join("app-dns.json"), &json!(value))?;
             return Ok(json!(value));
+        }
+        "directTest" => {
+            let data = data.unwrap_or_default();
+            let host = data["host"].as_str().ok_or("Missing domain")?;
+            let mode = data["mode"].as_str().ok_or("Missing method")?;
+            let mss: Option<u16> = serde_json::from_value(data["mss"].clone()).map_err(err)?;
+            if mss.is_some_and(|n| !(88..=1460).contains(&n)) {
+                return Err("Invalid MSS".into());
+            }
+            let early = data["early"].as_bool().unwrap_or(false);
+            let manual = matches!(mode, "sni-write" | "sni-record").then_some(mode);
+            let mut cmd = worker_command(manual)?;
+            cmd.args(["direct-test", host, mode]);
+            if let Some(mss) = mss {
+                cmd.arg(mss.to_string());
+            }
+            if early {
+                cmd.arg("early");
+            }
+            return tauri::async_runtime::spawn_blocking(move || {
+                let output = worker_output(cmd, "direct-test")?;
+                serde_json::from_str(&output).map_err(err)
+            })
+            .await
+            .map_err(err)?;
         }
         "aniStatus" => return Ok(app.direct.snapshot()),
         "ani" | "aniSave" | "aniRecovery" | "aniRecoveryUrgent" | "aniRecoveryPrefix"

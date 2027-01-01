@@ -440,7 +440,7 @@ async fn upload(
     Ok(n as u64 + pump(r, w, tx).await?)
 }
 async fn relay(
-    client: Client,
+    client: impl AsyncRead + AsyncWrite + Unpin,
     remote: TcpStream,
     idle: Duration,
     split: RecordMode,
@@ -772,4 +772,124 @@ mod tests {
         client.write_all(&[b'a'; 8192]).await.unwrap();
         assert!(http(&mut BufReader::new(local)).await.is_err())
     }
+}
+
+// A private in-memory client exercises the same upload path as CONNECT, without
+// binding a listener or updating the live worker's settings and address stats.
+pub async fn probe(
+    dir: &std::path::Path,
+    host: &str,
+    mode: &str,
+    mss: Option<u16>,
+    early: bool,
+) -> Result<serde_json::Value> {
+    ensure!(
+        settings::valid(host) && host.contains('.') && host.parse::<IpAddr>().is_err(),
+        "Invalid domain"
+    );
+    let config = settings::read(dir)?.and_then(|s| s.direct);
+    let d = config.as_ref();
+    let manual = manual::selected()?;
+    let split = match (mode, manual) {
+        ("default" | "split" | "multi", None) => match mode {
+            "split" => RecordMode::Split,
+            "multi" => RecordMode::Multi(d.and_then(|v| v.record_size).unwrap_or(32).into()),
+            _ => RecordMode::Off,
+        },
+        ("urgent", None) if cfg!(target_os = "linux") => RecordMode::Off,
+        ("sni-write", Some(backend::Operation::SniWrite))
+        | ("sni-record", Some(backend::Operation::SniRecord)) => RecordMode::Off,
+        _ => anyhow::bail!("Unsupported Direct method"),
+    };
+    let options = WriteOptions {
+        urgent: mode == "urgent",
+        early,
+    };
+    let start = Instant::now();
+    let mut stage = "DNS";
+    let code = timeout(Duration::from_secs(10), async {
+        let pins = d
+            .and_then(|v| v.hosts.get(host))
+            .filter(|ips| !ips.is_empty());
+        let addresses = if let Some(ips) = pins {
+            ips.iter().map(|ip| SocketAddr::new(*ip, 443)).collect()
+        } else {
+            dns::Resolver::direct(dir, d.and_then(|v| v.encrypted_dns.as_ref()))?
+                .lookup(host, 443)
+                .await
+                .map_err(Failure::report)?
+        };
+        let mut last = anyhow::anyhow!("No public address");
+        for addr in addresses.into_iter().filter(|a| public_address(a.ip())) {
+            stage = "TCP";
+            let remote = match direct_connect(addr, mss).await {
+                Ok(s) => s,
+                Err(e) => {
+                    last = e.report();
+                    continue;
+                }
+            };
+            stage = "TLS";
+            let (client, proxy) = tokio::io::duplex(16384);
+            let request = async {
+                #[cfg(unix)]
+                let backend = crate::tls::Backend::Openssl;
+                #[cfg(windows)]
+                let backend = crate::tls::Backend::Rustls;
+                let mut tls = backend.build()?.connect(host, client).await?;
+                stage = "HTTP";
+                tls.write_all(
+                    format!("HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await?;
+                tls.flush().await?;
+                let mut buf = Vec::new();
+                loop {
+                    ensure!(buf.len() < 65536, "Response headers too large");
+                    ensure!(
+                        tls.read_buf(&mut buf).await? > 0,
+                        "Incomplete HTTPS response"
+                    );
+                    let mut headers = [httparse::EMPTY_HEADER; 128];
+                    let mut response = httparse::Response::new(&mut headers);
+                    if response.parse(&buf)?.is_complete() {
+                        return response.code.context("Missing HTTP status");
+                    }
+                }
+            };
+            tokio::select! {
+                result = request => return result,
+                result = relay(proxy,remote,Duration::from_secs(10),split,options) => {
+                    result?;
+                    anyhow::bail!("Connection closed")
+                }
+            }
+        }
+        Err(last)
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("{stage} timeout (10s)"))??;
+    Ok(serde_json::json!({"code":code,"ms":start.elapsed().as_millis()}))
+}
+
+#[tokio::test]
+async fn probe_rejects_invalid_targets_and_unknown_modes() {
+    let dir = std::path::Path::new("unused-probe-config");
+    for host in ["localhost", "127.0.0.1", "bad.test:80", "bad.test\r\nX: y"] {
+        assert_eq!(
+            probe(dir, host, "default", None, false)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Invalid domain"
+        );
+    }
+    assert!(
+        probe(dir, "example.com", "invalid", None, false)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Unsupported")
+    );
 }

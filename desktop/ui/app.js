@@ -1,4 +1,16 @@
 const messages = {
+  directTest: ["تست دایرکت", "Test Direct"],
+  testDomain: ["آدرس سایت", "Website address"],
+  testRun: ["شروع تست", "Run tests"],
+  onlyOob: ["فقط OOB", "OOB only"],
+  testBase: ["بدون تنظیم اضافه", "No extras"],
+  testEarly: ["ارسال جداگانهٔ ۶ بایت اول", "Send first 6 bytes separately"],
+  testHint: ["هر روش به‌تنهایی و با گزینه‌های انتخابی تست می‌شود. هر پاسخ معتبر HTTPS، حتی با خطای HTTP، موفق محسوب می‌شود.", "Each method runs alone and with the selected options. Any valid HTTPS response counts as a pass, including HTTP errors."],
+  testPrefix: ["۶ بایت اول", "First 6 bytes"],
+  testUrgent: ["دادهٔ فوری TCP (OOB)", "TCP urgent data (OOB)"],
+  testSplit: ["تقسیم رکورد TLS", "Split TLS record"],
+  testMulti: ["چند رکورد TLS", "Multi-record TLS"],
+  badDomain: ["یک دامنهٔ معتبر مثل youtube.com وارد کنید.", "Enter a valid domain such as youtube.com."],
   dnsProfileSaveHelp: ["DNS اختصاصی و محافظ TUN برای پروفایل فعلی با دکمهٔ ذخیرهٔ تنظیمات ثبت می‌شوند. سرویس رمزگذاری‌شده با دکمهٔ خودش برای کل برنامه ذخیره می‌شود.", "Save profile DNS and TUN protection with the settings Save button. The encrypted resolver has its own app-wide Save button."],
   dnsModeHelp: ["برای استفاده از DNS اختصاصی پروفایل، گزینهٔ تنظیمات قبلی را انتخاب کنید. برای DNS رمزگذاری‌شده، یکی از سرویس‌ها را انتخاب و ذخیره کنید. محافظ TUN تنظیم جداگانه‌ای است.", "Choose individual settings to use profile DNS. Select and save a provider for encrypted app-wide DNS. TUN protection is a separate setting."],
   dnsBadIps: ["از ۱ تا ۴ آدرس IP معتبر برای سرور وارد کنید.", "Enter 1 to 4 valid server IP addresses."],
@@ -401,6 +413,8 @@ function lock(value) {
 }
 function renderDetails(m) {
   running = !!m;
+  $("toggleTest").hidden = running;
+  if (running && !$("testPanel").hidden) showLogs(false);
   if ($("settings").open) syncMode();
   const c = m?.connection;
   const key = m?.state === "ready" && c ? `${c.pid}:${c.socks}:${c.host}` : null;
@@ -1024,7 +1038,7 @@ async function aniAction(action) {
       for (const option of $("aniDirectMethod").options)
         option.hidden = !!selected?.windows && !["", "split", "multi"].includes(option.value);
       hasDirect = !!d;
-      $("aniMssRow").hidden = !!selected?.windows;
+      $("testOobRow").hidden = $("testMssRow").hidden = $("aniMssRow").hidden = !!selected?.windows;
       directPrefix = d?.split_prefix ?? (d?.oob_split_prefix ? true : undefined);
       xrayPrefix = result.config.recovery_split_prefix;
       $("aniRecordSize").value = d?.record_size ?? 32;
@@ -1492,16 +1506,122 @@ function setDrawerHeight(height) {
   grip.setAttribute("aria-valuemax", max);
   grip.setAttribute("aria-valuenow", size);
 }
-function showLogs(open) {
+const toggleTest = $("toggleTest");
+const panel = $("testPanel");
+let testGeneration = 0;
+function showLogs(open, test = false) {
+  const previousButton = panel.hidden ? toggleLogs : toggleTest;
+  if (!test) {
+    testGeneration++;
+    if ($("testRun").disabled) $("testResults").replaceChildren();
+  }
+  panel.hidden = !test;
+  drawer.classList.toggle("testing", test);
+  drawer.setAttribute("aria-labelledby", test ? "toggleTest" : "toggleLogs");
+  grip.setAttribute("aria-controls", test ? "testPanel" : "logs");
   drawer.inert = !open;
-  toggleLogs.setAttribute("aria-expanded", String(open));
+  toggleLogs.setAttribute("aria-expanded", String(open && !test));
+  toggleTest.setAttribute("aria-expanded", String(open && test));
   if (open) {
-    setDrawerHeight(drawer.offsetHeight || innerHeight * 0.42);
-    grip.focus();
-  } else toggleLogs.focus();
+    setDrawerHeight(test ? Math.max(drawer.offsetHeight, 490) : drawer.offsetHeight);
+    (test ? $("testHost") : grip).focus();
+  } else (previousButton.hidden ? toggleLogs : previousButton).focus();
 }
-toggleLogs.onclick = () => showLogs(drawer.inert);
-$("closeLogs").onclick = () => showLogs(false);
+toggleLogs.onclick = () => showLogs(drawer.inert || !panel.hidden);
+toggleTest.onclick = () => panel.hidden ? showLogs(true, true) : showLogs(false);
+$("closeTest").onclick = $("closeLogs").onclick = () => showLogs(false);
+
+function testDomain(input) {
+  const value = input.trim() || "youtube.com";
+  const url = new URL(/^https?:\/\//i.test(value) ? value : "https://" + value);
+  const host = url.hostname.replace(/\.$/, "");
+  if (url.username || url.password || url.port || host.length > 253 ||
+      !host.includes(".") || /^\d+(\.\d+)+$/.test(host) ||
+      host.split(".").some(label => !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
+    throw new Error("Invalid domain");
+  return host;
+}
+$("useTestMss").onchange = () => {
+  const field = $("testMss");
+  field.disabled = !$("useTestMss").checked;
+  if (!field.disabled) {
+    if (!field.value) field.value = "96";
+    field.focus();
+    field.select();
+  }
+};
+$("testOptions").oninput = $("testHost").oninput = () => $("testResults").replaceChildren();
+$("testForm").onsubmit = async event => {
+  event.preventDefault();
+  if (running || panel.hidden || $("testRun").disabled) return;
+  const input = $("testHost");
+  const results = $("testResults");
+  let host;
+  try { host = testDomain(input.value); }
+  catch { results.textContent = tr("badDomain"); input.focus(); return; }
+  input.value = host;
+  const generation = ++testGeneration;
+  const mssValue = $("useTestMss").checked ? $("testMss").valueAsNumber : null;
+  const variants = [{ mss: null, early: false }];
+  if ($("testEarly").checked) variants.push({ mss: null, early: true });
+  if (Number.isInteger(mssValue))
+    variants.push(...variants.map(v => ({ ...v, mss: mssValue })));
+  const methods = Array.from($("aniDirectMethod").options)
+    .filter(o => !o.hidden && (!$("testOob").checked || o.value === "urgent"))
+    .sort((a, b) => Number(b.value === "urgent") - Number(a.value === "urgent"));
+  $("testOptions").disabled = input.disabled = $("testRun").disabled = true;
+  results.replaceChildren();
+  const queue = methods.flatMap(option => variants.map(({ mss, early }) => {
+    const row = document.createElement("div");
+    const label = document.createElement("span");
+    label.dataset.text = ({ urgent: "testUrgent", split: "testSplit", multi: "testMulti" })[option.value] || option.dataset.text;
+    label.textContent = tr(label.dataset.text);
+    const status = document.createElement("strong");
+    status.dir = "ltr";
+    status.textContent = "—";
+    const title = document.createElement("div");
+    const detail = document.createElement("small");
+    if (early || !mss) {
+      const variant = document.createElement("span");
+      variant.dataset.text = early ? "testPrefix" : "testBase";
+      variant.textContent = tr(variant.dataset.text);
+      detail.append(variant);
+    }
+    if (mss) {
+      const size = document.createElement("bdi");
+      size.dir = "ltr";
+      size.textContent = "MSS " + mss;
+      if (early) detail.append(" + ");
+      detail.append(size);
+    }
+    title.append(label, detail);
+    row.append(title, status);
+    results.append(row);
+    return { mode: option.value || "default", row, status, early, mss };
+  }));
+  async function nextTest() {
+    while (queue.length && generation === testGeneration) {
+      const { mode, row, status, mss, early } = queue.shift();
+      status.textContent = "…";
+      try {
+        const { code, ms } = await command("directTest", { host, mode, mss, early });
+        const timing = document.createElement("small");
+        timing.textContent = ms + " ms · HTTP " + code;
+        status.replaceChildren("PASS", timing);
+        status.className = "passed";
+      } catch (error) {
+        status.textContent = "FAILED";
+        status.className = "failed";
+        const reason = document.createElement("small");
+        reason.dir = "auto";
+        reason.textContent = String(error).replace(/^Error: /, "");
+        status.append(reason);
+      }
+    }
+  }
+  try { await Promise.all([nextTest(), nextTest()]); }
+  finally { $("testOptions").disabled = input.disabled = $("testRun").disabled = false; }
+};
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && !drawer.inert && !document.querySelector("dialog[open]"))
     showLogs(false);

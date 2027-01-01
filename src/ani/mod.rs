@@ -8,7 +8,7 @@ mod observation;
 pub mod recovery;
 mod store;
 use anyhow::{Context, Result, ensure};
-pub use direct::serve;
+pub use direct::{probe, serve};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
